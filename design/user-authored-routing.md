@@ -146,9 +146,8 @@ The API changes in three places:
    `Unified`.
 2. `serving.endpointPicker` sets the picker's pod template and its
    configuration. It's set exactly when `router` is.
-3. A member's template can hold containers beside `engine`. A container can
-   declare `ports` and `resources`, and a container beside the engine can set
-   a `readinessProbe`.
+3. A member's template can hold containers beside `engine`. Any container can
+   declare `ports`, `resources`, and a `readinessProbe`.
 
 A `PrefillDecode` deployment writes its routing in the `ModelDeployment`. This
 is the decode member of a vLLM deployment with NIXL. The comments mark each part
@@ -279,8 +278,8 @@ picker, which takes no configuration. `config` is optional for that reason.
 When it's set, it replaces the default configuration whole, and Modelplane
 doesn't read it.
 
-The InferencePool selects the replica's serving pods by `modelplane.ai/serving`,
-and sends to port 8000. Under `PrefillDecode`, Modelplane labels each engine's
+The InferencePool selects the replica's serving pods by `modelplane.ai/serving`
+and sends to `serving.port`. Under `PrefillDecode`, Modelplane labels each engine's
 serving pods `llm-d.ai/role: prefill` or `llm-d.ai/role: decode`, which llm-d's
 `prefill-filter` and `decode-filter` select on.
 
@@ -297,14 +296,15 @@ This design adopts [#108](https://github.com/modelplaneai/modelplane/issues/108)
 containers beside `engine`:
 
 - Exactly one container is named `engine`, and container names are unique.
-- Every container takes `image`, `command`, `args`, `env`, `ports`, and
-  `resources`. A container beside `engine` can also set a `readinessProbe`,
-  such as the sidecar's `/health` on 8000.
-- Modelplane doesn't change any container except `engine`. It adds device
-  claims beside the engine's `resources`, `MODELPLANE_` environment, ModelCache
-  mounts, `/dev/shm`, the `http` port, and the readiness probe. The engine
-  can't set its own `readinessProbe`.
+- Every container takes `image`, `command`, `args`, `env`, `ports`,
+  `resources`, and `readinessProbe`.
+- Modelplane adds device claims, `MODELPLANE_` environment variables, ModelCache
+  mounts, and `/dev/shm` to `engine`. On serving members it also supplies the
+  `http` port and a default readiness probe. Other containers pass through.
 - A `readinessProbe` sets exactly one of `httpGet`, `tcpSocket`, and `grpc`.
+  An engine's own probe replaces the default probe in full. Kubernetes supplies
+  defaults for omitted fields. An engine probe can name a port its container
+  declares, or `http` on a `Standalone` or `Leader` member.
 - Under `PrefillDecode`, Modelplane warns when the decode pod has no container
   beside the engine. It can't tell whether a container is the sidecar.
 - Each member has its own template. The user chooses which pods of a gang get a
@@ -312,26 +312,24 @@ containers beside `engine`:
 
 ### Ports
 
-A serving pod receives requests on port 8000, as today. The engine's port named
-`http` is where Modelplane probes the engine and the collector scrapes its
-metrics. The collector reads only that port on the `engine` container, so a
-sidecar port named `http` isn't scraped. The `http` port defaults to 8000, so an
-engine alone in its pod declares nothing, and an unnamed 8000 on the engine is
-its `http` port.
+The InferencePool sends requests to `serving.port` on every serving pod. The
+serving port defaults to 8000. Modelplane's default probe sends `GET /health`
+to the engine's `http` port, and the collector scrapes metrics on that same
+port. The engine's `http` port defaults to the serving port. Modelplane adds
+that port or names an existing unnamed entry for the same port. Set the
+container's command or arguments to make its process listen on the chosen port.
 
 When a container is in front of the engine, such as the sidecar:
 
-- That container declares port 8000, and passes requests to the engine. It must
-  pass `/metrics` through too, because the picker reads it there.
+- That container declares the serving port and passes requests to the engine.
+  It must pass `/metrics` through too, because the picker reads it there.
 - The engine declares its `http` port on another port, such as 8001. The probe
   must reach the engine itself, because the llm-d sidecar answers `/health`
   without asking the engine.
 
-A container that doesn't serve, such as a log shipper, doesn't declare a port,
-and the engine doesn't either. Modelplane rejects a serving pod where more than
-one container declares 8000, or where the engine moves off 8000 and no other
-container declares it. A `Worker` pod doesn't receive requests. Its ports
-pass through as written.
+At most one container can declare the serving port. If the engine declares
+`http` on a different port, another container must declare the serving port.
+Modelplane passes `Worker` ports through as written.
 
 ### Example
 
