@@ -350,7 +350,7 @@ def _composed_replica(
     if model_cache is not None:
         spec["modelCacheRef"] = {"name": model_cache}
     if serving_mode is not None:
-        serving: dict[str, Any] = {"mode": serving_mode}
+        serving: dict[str, Any] = {"mode": serving_mode, "port": 8000}
         if endpoint_picker is not None:
             serving["router"] = "EndpointPicker"
             serving["endpointPicker"] = endpoint_picker
@@ -2201,8 +2201,8 @@ COMPOSE_CASES = [
     ComposeCase(
         name="PrefillDecode",
         reason=(
-            "A PrefillDecode deployment copies its serving mode, endpoint picker, each engine's phase, and the "
-            "containers beside its engines onto the replica."
+            "A PrefillDecode deployment copies its serving mode, default port, endpoint picker, each engine's phase, "
+            "and the containers beside its engines onto the replica."
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
