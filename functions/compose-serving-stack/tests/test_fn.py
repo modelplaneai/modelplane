@@ -1404,6 +1404,7 @@ def _collector_config(
                     "memory_limiter",
                     "resource/cluster",
                     "transform/identity",
+                    "filter/match",
                     "transform/modelplane",
                     "groupbyattrs/identity",
                     "filter/modelplane",
@@ -1659,6 +1660,16 @@ def _collector_config(
                         ],
                     }
                 ]
+            },
+            # SGLang publishes its running and waiting counts as a total and again per
+            # priority, so the built-in keeps only the total.
+            "filter/match": {
+                "metrics": {
+                    "datapoint": [
+                        'metric.name == "sglang:num_running_reqs" and datapoint.attributes["priority"] != nil and datapoint.attributes["priority"] != ""',
+                        'metric.name == "sglang:num_queue_reqs" and datapoint.attributes["priority"] != nil and datapoint.attributes["priority"] != ""',
+                    ]
+                }
             },
             "transform/modelplane": {
                 "metric_statements": [
@@ -4758,7 +4769,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="3fa1d749afe4119b",
+                        config_hash="19b35c3b979732b0",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5077,7 +5088,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                     ),
                     "collector": _collector(
-                        config_hash="70626da52676ee4a",
+                        config_hash="f620b929a1cc4d26",
                         volumes=[
                             {"name": "config", "configMap": {"name": "modelplane-collector"}},
                             {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -5364,7 +5375,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="28d926180d9a6a07",
+                        config_hash="bb269d801d33d713",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5627,7 +5638,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="72f7544255eb6139",
+                        config_hash="52e8099db3f45e3b",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5918,7 +5929,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="3fa1d749afe4119b",
+                        config_hash="19b35c3b979732b0",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
