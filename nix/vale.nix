@@ -4,13 +4,19 @@ let
   # Vale lints prose against a set of style packages (Google, Microsoft, etc.)
   # that it normally downloads with `vale sync`. The sandbox has no network, so
   # we sync them in a fixed-output derivation instead: it is allowed network
-  # access because its output is verified by hash. The packages resolve to
-  # GitHub "releases/latest" zips, so the hash changes when any package
-  # publishes a new release; rerun the build and update outputHash when Nix
-  # reports a mismatch. Local styles (Modelplane/) and the vocabulary live in
-  # the repo and are merged in at lint time, not here.
+  # access because its output is verified by hash. .vale.ini pins each package
+  # to a release, so the hash changes only when a pin does; rerun the build and
+  # update outputHash when Nix reports a mismatch. Local styles (Modelplane/)
+  # and the vocabulary live in the repo and are merged in at lint time, not
+  # here.
+  #
+  # Nix names a fixed-output derivation's store path by its name and hash
+  # alone, and won't rebuild one whose path it already has. The name carries
+  # .vale.ini's hash so that changing a pin rebuilds the styles, rather than
+  # reusing a cached build of the old pins until the cache evicts it.
+  configHash = builtins.substring 0 12 (builtins.hashFile "sha256" "${self}/.vale.ini");
   styles =
-    pkgs.runCommand "modelplane-vale-styles"
+    pkgs.runCommand "modelplane-vale-styles-${configHash}"
       {
         nativeBuildInputs = [
           pkgs.vale
