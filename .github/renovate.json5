@@ -5,11 +5,11 @@
     'helpers:pinGitHubActionDigests',
   ],
   // Renovate runs every manager that's on by default. Limit it to exactly what
-  // this config targets: the custom managers for crossplane-project.yaml, the
-  // Renovate version in renovate.yml and the Nix version in
-  // renovate-entrypoint.sh, GitHub Actions, the Nix flakes (inputs plus
-  // flake.lock via lockFileMaintenance below), and vulnerability fixes for Go
-  // modules and uv.lock.
+  // this config targets: the custom managers (crossplane-project.yaml, the
+  // Renovate version in renovate.yml, the Nix version in
+  // renovate-entrypoint.sh, and the Vale packages in .vale.ini), GitHub
+  // Actions, the Nix flakes (inputs plus flake.lock via lockFileMaintenance
+  // below), and vulnerability fixes for Go modules and uv.lock.
   enabledManagers: [
     'custom.regex',
     'github-actions',
@@ -112,6 +112,27 @@
       ],
       allowedVersions: '<{{major}}.{{add minor 1}}.0',
     },
+    {
+      // nix/vale.nix pins a hash of all the Vale packages together, so a bump
+      // to any of them means updating that hash by hand. One PR keeps that to
+      // one update. separateMajorMinor would split a major bump into its own
+      // PR, which would need its own hash and conflict with this one.
+      matchFileNames: [
+        '.vale.ini',
+      ],
+      groupName: 'vale packages',
+      separateMajorMinor: false,
+    },
+    {
+      // These packages' next releases need Vale 3.28.1, and nixpkgs has
+      // 3.14.2. Lift the holds when the flake's Vale catches up.
+      matchDepNames: [
+        'vale-cli/alex',
+        'vale-cli/proselint',
+        'vale-cli/write-good',
+      ],
+      allowedVersions: '<{{major}}.{{add minor 1}}.0',
+    },
   ],
   customManagers: [
     {
@@ -174,6 +195,18 @@
       depNameTemplate: 'containerbase/nix-prebuild',
       datasourceTemplate: 'github-releases',
       versioningTemplate: 'semver',
+    },
+    {
+      customType: 'regex',
+      description: 'Bump the Vale packages pinned in .vale.ini',
+      managerFilePatterns: [
+        '/^\\.vale\\.ini$/',
+      ],
+      matchStrings: [
+        'https://github\\.com/(?<depName>[^/]+/[^/]+)/releases/download/(?<currentValue>v[0-9][^/]*)/',
+      ],
+      datasourceTemplate: 'github-releases',
+      versioningTemplate: 'semver-coerced',
     },
   ],
 }
