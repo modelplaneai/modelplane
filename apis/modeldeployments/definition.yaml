@@ -462,7 +462,7 @@ spec:
                                        (!has(c.readinessProbe.tcpSocket) || type(c.readinessProbe.tcpSocket.port) != string ||
                                         (c.readinessProbe.tcpSocket.port == 'http' && (!has(self.role) || self.role != 'Worker')) ||
                                         (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.readinessProbe.tcpSocket.port)))))
-                                  message: "an engine readinessProbe may name a port the engine declares, or http on a serving member"
+                                  message: "an engine readinessProbe may name a port the engine declares, or http on a Standalone or Leader member"
                                 properties:
                                   role:
                                     type: string

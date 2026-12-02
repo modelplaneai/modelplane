@@ -1,6 +1,6 @@
 {
   "packages": {
-    "fs://apis": "86b214337beeaef612fc25c7d0e67125ce2719a8b5d6bd720092d00acc628f26",
+    "fs://apis": "b9379b9d8e7f58b2128dbaf31524f30e01662ed9029d2157af7504eb4babdb1a",
     "git://https://github.com/crossplane/crossplane/cluster/crds": "14c53aac914d393b5bcc00962fbc90d4be5d35bc",
     "git://https://github.com/modelplaneai/cluster-agent/cluster/charts/cluster-agent/files/crds": "a833d3f6f7d9a6ac6083e7453375b58b65ee741a",
     "xpkg://xpkg.upbound.io/crossplane-contrib/provider-upcloud:v1.1.0": "sha256:ef449e492e8277974c502672765ea83e479a167738f4fe3e59577f67b8fda622",
