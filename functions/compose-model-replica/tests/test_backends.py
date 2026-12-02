@@ -6167,6 +6167,174 @@ def test_build(case: BuildCase) -> None:
     assert _sorted(objects=_to_dicts(objects=got)) == _sorted(objects=case.want), case.reason
 
 
+@dataclasses.dataclass
+class TemplateFieldsCase:
+    """A backend and the path to the pod spec for the member under test."""
+
+    name: str
+    reason: str
+    backend: base.Backend
+    stack: str
+    role: str
+    pod_path: tuple[str | int, ...]
+    want: dict
+
+
+def _expected_template_fields() -> dict:
+    return {
+        "volumes": [
+            {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+            {"name": "model-cache", "persistentVolumeClaim": {"claimName": "modelcache-ml-team-qwen-17db2"}},
+            {"name": "scratch", "emptyDir": {"sizeLimit": "1Gi"}},
+        ],
+        "initContainers": [
+            {
+                "name": "stage",
+                "image": "example.com/stage:1",
+                "volumeMounts": [
+                    {"name": "model-cache", "mountPath": "/mnt/models", "readOnly": True},
+                    {"name": "scratch", "mountPath": "/scratch"},
+                ],
+            },
+            {
+                "name": "monitor",
+                "image": "example.com/monitor:1",
+                "restartPolicy": "Always",
+                "readinessProbe": {"grpc": {"port": 9001}},
+            },
+        ],
+        "sidecar": {
+            "name": "router",
+            "image": "example.com/router:1",
+            "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}],
+            "livenessProbe": {"tcpSocket": {"port": 9000}},
+        },
+        "volumeMounts": [
+            {"name": "dshm", "mountPath": "/dev/shm"},
+            {"name": "model-cache", "mountPath": "/mnt/models"},
+            {"name": "scratch", "mountPath": "/scratch"},
+        ],
+        "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
+        "startupProbe": {"tcpSocket": {"port": 8080}, "failureThreshold": 30},
+    }
+
+
+TEMPLATE_FIELDS_CASES = [
+    TemplateFieldsCase(
+        name="NativeStandalone",
+        reason="A native Deployment renders the Standalone member's template fields.",
+        backend=native.NativeBackend(),
+        stack="Standard",
+        role="Standalone",
+        pod_path=("template", "spec"),
+        want=_expected_template_fields(),
+    ),
+    TemplateFieldsCase(
+        name="GroveWorker",
+        reason="A Grove PodCliqueSet renders the Worker member's template fields.",
+        backend=grove.GroveBackend(),
+        stack="Dynamo",
+        role="Worker",
+        pod_path=("template", "cliques", 1, "spec", "podSpec"),
+        want=_expected_template_fields(),
+    ),
+    TemplateFieldsCase(
+        name="LLMDLeader",
+        reason="An llm-d LeaderWorkerSet renders the Leader member's template fields.",
+        backend=llmd.LLMDBackend(),
+        stack="Standard",
+        role="Leader",
+        pod_path=("leaderWorkerTemplate", "leaderTemplate", "spec"),
+        want=_expected_template_fields(),
+    ),
+]
+
+
+@pytest.mark.parametrize("case", TEMPLATE_FIELDS_CASES, ids=lambda case: case.name)
+def test_template_fields(case: TemplateFieldsCase) -> None:
+    """Check the merged storage, init containers and probes in each workload shape."""
+    member = {
+        "role": case.role,
+        "nodePoolName": "frontier",
+        "deviceRequests": [{"name": "gpu", "deviceClassName": "gpu.nvidia.com"}],
+        **({"worker": {"nodes": 1}} if case.role == "Worker" else {}),
+        "template": {
+            "spec": {
+                "containers": [
+                    {
+                        "name": "engine",
+                        "image": "example.com/engine:1",
+                        "volumeMounts": [{"name": "scratch", "mountPath": "/scratch"}],
+                        "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
+                        "startupProbe": {"tcpSocket": {"port": 8080}, "failureThreshold": 30},
+                    },
+                    {
+                        "name": "router",
+                        "image": "example.com/router:1",
+                        "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}],
+                        "livenessProbe": {"tcpSocket": {"port": 9000}},
+                    },
+                ],
+                "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "1Gi"}}],
+                "initContainers": [
+                    {
+                        "name": "stage",
+                        "image": "example.com/stage:1",
+                        "volumeMounts": [
+                            {"name": "model-cache", "mountPath": "/mnt/models", "readOnly": True},
+                            {"name": "scratch", "mountPath": "/scratch"},
+                        ],
+                    },
+                    {
+                        "name": "monitor",
+                        "image": "example.com/monitor:1",
+                        "restartPolicy": "Always",
+                        "readinessProbe": {"grpc": {"port": 9001}},
+                    },
+                ],
+            },
+        },
+    }
+    members = [member]
+    if case.role != "Standalone":
+        # Supply the other gang member without any template storage fields.
+        other = {
+            "role": "Leader" if case.role == "Worker" else "Worker",
+            "nodePoolName": "frontier",
+            "template": {"spec": {"containers": [{"name": "engine", "image": "example.com/engine:1"}]}},
+            **({"worker": {"nodes": 1}} if case.role == "Leader" else {}),
+        }
+        members.append(other)
+    replica = v1alpha1.ModelReplica.model_validate(
+        {
+            "metadata": {"name": "r", "namespace": "ml-team"},
+            "spec": {
+                "clusterName": "cluster-a",
+                "modelCacheRef": {"name": "qwen"},
+                "engines": [{"name": "main", "members": members}],
+            },
+        }
+    )
+    engine = replica.spec.engines[0]
+    objects = case.backend.build(replica, engine, "cluster-a-pc", "r", case.stack)
+    workload = next(obj for key, obj in _to_dicts(objects=objects).items() if key.startswith("workload-"))
+    pod = workload["spec"]["forProvider"]["manifest"]["spec"]
+    for key in case.pod_path:
+        pod = pod[key]
+    container = pod["containers"][0]
+    # test_build covers whole workloads. Compare the template fields here across
+    # the three workload shapes, including the managed entries and merge order.
+    got = {
+        "volumes": pod.get("volumes"),
+        "initContainers": pod.get("initContainers"),
+        "sidecar": pod["containers"][1],
+        "volumeMounts": container.get("volumeMounts"),
+        "livenessProbe": container.get("livenessProbe"),
+        "startupProbe": container.get("startupProbe"),
+    }
+    assert got == case.want, case.reason
+
+
 def _cpu_member(*, cpu_request: str | None, count: int) -> v1alpha1.Member:
     """A Standalone member claiming count dra.cpu devices, its engine requesting cpu_request CPUs (None for none)."""
     resources = None

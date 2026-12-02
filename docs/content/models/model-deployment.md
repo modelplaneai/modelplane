@@ -156,6 +156,31 @@ the deployment. When a container in front of the engine, such as the llm-d
 sidecar, declares that port, the engine serves elsewhere, as
 [Ports]({{< ref "routing.md#ports" >}}) describes.
 
+## Member volumes and init containers
+
+Set `volumes` and `initContainers` under a member's `template.spec`. Use
+`volumeMounts` on the engine, sidecars, or init containers to mount volumes.
+Modelplane reserves the volume names `dshm` and `model-cache`. On the engine
+container it reserves the mount paths `/dev/shm` and `/mnt/models` and every
+path under them. Every container's mount paths, init containers included, must
+be absolute and normalised, with no trailing slash, `//`, `.` or `..`. Any
+container can mount Modelplane's volumes by name. When the deployment
+references a ModelCache, an init container can mount `model-cache` to stage
+weights.
+
+Use `livenessProbe` to restart an unhealthy container and `startupProbe` to
+give a slow engine time to start. Each probe, including `readinessProbe`, takes
+exactly one of `httpGet`, `tcpSocket`, or `grpc`, and an engine probe may name
+only a port the engine declares, or `http` on a Standalone or Leader member. An init container can use probes
+when it runs as a native sidecar with `restartPolicy: Always`.
+
+Modelplane trusts ModelDeployment authors with what the template schema admits.
+A template volume sets exactly one of these sources: `emptyDir`, `hostPath`,
+`persistentVolumeClaim`, `configMap`, `secret`, `ephemeral`, `csi`, `image`,
+`nfs`, `projected` or `downwardAPI`. `hostPath` is included, so anyone who can
+create a ModelDeployment can mount a node path into its pods.
+The container schema excludes security contexts and host ports.
+
 ## Requesting GPUs
 
 You don't specify a cluster or a GPU model. Instead each member's `nodeSelector`

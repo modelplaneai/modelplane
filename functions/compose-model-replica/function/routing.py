@@ -249,7 +249,10 @@ def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
     llm-d's picker sends a request's prefill through a sidecar in the decode
     pod, so a decode pod with no other container serves every request from
     decode alone. Modelplane doesn't know which container is the sidecar, so
-    any container beside the engine counts.
+    any container beside the engine counts, including a native-sidecar init
+    container (restartPolicy: Always), which runs for the pod's life the way
+    llm-d's routing proxy does. A plain init container exits first, so it
+    doesn't count.
     """
     serving = replica.spec.serving
     if not serving or serving.mode != "PrefillDecode":
@@ -260,7 +263,10 @@ def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
     member = base.engine_member(decode, base.ROLE_LEADER) or base.engine_member(decode, base.ROLE_STANDALONE)
     if member is None:
         return False
-    return all(c.name == "engine" for c in member.template.spec.containers)
+    spec = member.template.spec
+    if any(i.restartPolicy == "Always" for i in spec.initContainers or []):
+        return False
+    return all(c.name == "engine" for c in spec.containers)
 
 
 def _default_unified_picker() -> dict[str, Any]:

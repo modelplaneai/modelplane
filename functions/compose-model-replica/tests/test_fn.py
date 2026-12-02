@@ -100,11 +100,13 @@ def _model_replica(*, copies: int) -> fnv1.Resource:
     return fnv1.Resource(resource=resource.dict_to_struct(xr.model_dump(exclude_none=True, mode="json", by_alias=True)))
 
 
-def _prefill_decode_replica(*, serving: v1alpha1.Serving) -> fnv1.Resource:
+def _prefill_decode_replica(
+    *, serving: v1alpha1.Serving, decode_init_containers: list[v1alpha1.InitContainer] | None
+) -> fnv1.Resource:
     """The ModelReplica XR test-replica in ml-team, replica 0 of my-deployment, serving PrefillDecode from a prefill and a decode engine.
 
-    Each engine's pod runs only its engine container, so the decode pod has no
-    sidecar.
+    Each engine's pod runs only its engine container, plus decode_init_containers
+    in the decode pod if given, so with None the decode pod has no sidecar.
     """
     xr = v1alpha1.ModelReplica(
         metadata=metav1.ObjectMeta(
@@ -176,6 +178,7 @@ def _prefill_decode_replica(*, serving: v1alpha1.Serving) -> fnv1.Resource:
                             ],
                             template=v1alpha1.Template(
                                 spec=v1alpha1.Spec(
+                                    initContainers=decode_init_containers,
                                     containers=[
                                         v1alpha1.Container(
                                             name="engine",
@@ -221,7 +224,15 @@ def _cluster(*, provider_config_ref: str | None, observed: bool) -> fnv1.Resourc
     return fnv1.Resource(resource=resource.dict_to_struct(cluster))
 
 
-def _deployment(*, ready: fnv1.Ready, name: str, claim_template_name: str, labels: dict, copies: int) -> fnv1.Resource:
+def _deployment(
+    *,
+    ready: fnv1.Ready,
+    name: str,
+    claim_template_name: str,
+    labels: dict,
+    copies: int,
+    init_containers: list[dict] | None,
+) -> fnv1.Resource:
     """The Object composing an engine's Deployment.
 
     Its pod carries the labels the collector attributes the engine's metrics by:
@@ -278,6 +289,7 @@ def _deployment(*, ready: fnv1.Ready, name: str, claim_template_name: str, label
                                                 "resources": {"claims": [{"name": "devices"}]},
                                             }
                                         ],
+                                        **({"initContainers": init_containers} if init_containers else {}),
                                         "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                         "nodeSelector": {"modelplane.ai/pool": "frontier"},
                                         "resourceClaims": [
@@ -874,7 +886,9 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_prefill_decode_replica(serving=v1alpha1.Serving(mode="PrefillDecode")),
+                composite=_prefill_decode_replica(
+                    serving=v1alpha1.Serving(mode="PrefillDecode"), decode_init_containers=None
+                ),
                 resources={
                     "workload-native-prefill": _observed_deployment(ready=True, ready_replicas=1),
                     "workload-native-decode": _observed_deployment(ready=True, ready_replicas=1),
@@ -923,7 +937,9 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_prefill_decode_replica(serving=v1alpha1.Serving(mode="PrefillDecode")),
+                composite=_prefill_decode_replica(
+                    serving=v1alpha1.Serving(mode="PrefillDecode"), decode_init_containers=None
+                ),
                 resources={
                     "workload-native-prefill": _observed_deployment(ready=True, ready_replicas=1),
                     "workload-native-decode": _observed_deployment(ready=False, ready_replicas=0),
@@ -973,7 +989,7 @@ COMPOSE_CASES = [
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_prefill_decode_replica(
-                    serving=v1alpha1.Serving(mode="PrefillDecode", router="EndpointPicker")
+                    serving=v1alpha1.Serving(mode="PrefillDecode", router="EndpointPicker"), decode_init_containers=None
                 )
             ),
             required_resources={
@@ -1023,6 +1039,7 @@ COMPOSE_CASES = [
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_prefill_decode_replica(
+                    decode_init_containers=None,
                     serving=v1alpha1.Serving(
                         mode="PrefillDecode",
                         router="EndpointPicker",
@@ -1049,7 +1066,7 @@ COMPOSE_CASES = [
                             ),
                             config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
                         ),
-                    )
+                    ),
                 )
             ),
             required_resources={
@@ -1075,11 +1092,13 @@ COMPOSE_CASES = [
                             "modelplane.ai/workload": "test-replica-prefill-10d7e",
                             "llm-d.ai/role": "prefill",
                         },
+                        init_containers=None,
                     ),
                     "resource-claim-prefill-standalone": _claim_template(
                         ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
                     ),
                     "workload-native-decode": _deployment(
+                        init_containers=None,
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-decode-44185",
@@ -1174,6 +1193,327 @@ COMPOSE_CASES = [
             ],
         ),
     ),
+    # A plain init container exits before the engine starts, so it isn't a sidecar.
+    Case(
+        name="DecodeWithInitContainer",
+        reason="A decode pod whose only other container is a plain init container still warns that it has no sidecar.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_prefill_decode_replica(
+                    decode_init_containers=[
+                        v1alpha1.InitContainer.model_validate({"name": "stage", "image": "busybox"})
+                    ],
+                    serving=v1alpha1.Serving(
+                        mode="PrefillDecode",
+                        router="EndpointPicker",
+                        endpointPicker=v1alpha1.EndpointPicker(
+                            template=v1alpha1.TemplateModel(
+                                spec=v1alpha1.SpecModel(
+                                    containers=[
+                                        v1alpha1.ContainerModel(
+                                            name="epp",
+                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            args=[
+                                                "--pool-name=$(MODELPLANE_POOL_NAME)",
+                                                "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
+                                                "--pool-group=inference.networking.k8s.io",
+                                                "--config-file=$(MODELPLANE_PICKER_CONFIG)",
+                                                "--grpc-port=$(MODELPLANE_GRPC_PORT)",
+                                                "--grpc-health-port=$(MODELPLANE_GRPC_HEALTH_PORT)",
+                                                "--metrics-port=$(MODELPLANE_METRICS_PORT)",
+                                                "--metrics-endpoint-auth=false",
+                                            ],
+                                        )
+                                    ]
+                                )
+                            ),
+                            config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
+                        ),
+                    ),
+                )
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-prefill": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-prefill-10d7e",
+                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "prefill",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/phase": "Prefill",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-prefill-10d7e",
+                            "llm-d.ai/role": "prefill",
+                        },
+                        init_containers=None,
+                    ),
+                    "resource-claim-prefill-standalone": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    ),
+                    "workload-native-decode": _deployment(
+                        init_containers=[{"name": "stage", "image": "busybox"}],
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-decode-44185",
+                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "decode",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/phase": "Decode",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-decode-44185",
+                            "llm-d.ai/role": "decode",
+                        },
+                    ),
+                    "resource-claim-decode-standalone": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    ),
+                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
+                    ),
+                    # The user's config, rendered as JSON with its keys sorted.
+                    "epp-config": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {
+                                    "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
+                                    "readiness": {"policy": "SuccessfulCreate"},
+                                    "forProvider": {
+                                        "manifest": {
+                                            "apiVersion": "v1",
+                                            "kind": "ConfigMap",
+                                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                                            "data": {
+                                                "epp-config.yaml": (
+                                                    "{\n"
+                                                    '  "apiVersion": "llm-d.ai/v1alpha1",\n'
+                                                    '  "kind": "EndpointPickerConfig"\n'
+                                                    "}"
+                                                )
+                                            },
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                    ),
+                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_WARNING,
+                    message=(
+                        "The Decode engine's serving pod has no container beside the engine. llm-d's picker sends "
+                        "prefill through a sidecar in the decode pod, so without one every request skips prefill."
+                    ),
+                ),
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 2 engine copies ready",
+                ),
+            ],
+        ),
+    ),
+    # llm-d runs its routing proxy as a native sidecar: an init container with restartPolicy Always.
+    Case(
+        name="DecodeWithNativeSidecar",
+        reason="A decode pod with a native-sidecar init container counts as having a sidecar, so nothing warns.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_prefill_decode_replica(
+                    decode_init_containers=[
+                        v1alpha1.InitContainer.model_validate(
+                            {"name": "proxy", "image": "proxy", "restartPolicy": "Always"}
+                        )
+                    ],
+                    serving=v1alpha1.Serving(
+                        mode="PrefillDecode",
+                        router="EndpointPicker",
+                        endpointPicker=v1alpha1.EndpointPicker(
+                            template=v1alpha1.TemplateModel(
+                                spec=v1alpha1.SpecModel(
+                                    containers=[
+                                        v1alpha1.ContainerModel(
+                                            name="epp",
+                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            args=[
+                                                "--pool-name=$(MODELPLANE_POOL_NAME)",
+                                                "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
+                                                "--pool-group=inference.networking.k8s.io",
+                                                "--config-file=$(MODELPLANE_PICKER_CONFIG)",
+                                                "--grpc-port=$(MODELPLANE_GRPC_PORT)",
+                                                "--grpc-health-port=$(MODELPLANE_GRPC_HEALTH_PORT)",
+                                                "--metrics-port=$(MODELPLANE_METRICS_PORT)",
+                                                "--metrics-endpoint-auth=false",
+                                            ],
+                                        )
+                                    ]
+                                )
+                            ),
+                            config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
+                        ),
+                    ),
+                )
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-prefill": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-prefill-10d7e",
+                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "prefill",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/phase": "Prefill",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-prefill-10d7e",
+                            "llm-d.ai/role": "prefill",
+                        },
+                        init_containers=None,
+                    ),
+                    "resource-claim-prefill-standalone": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    ),
+                    "workload-native-decode": _deployment(
+                        init_containers=[{"name": "proxy", "image": "proxy", "restartPolicy": "Always"}],
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-decode-44185",
+                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "decode",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/phase": "Decode",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-decode-44185",
+                            "llm-d.ai/role": "decode",
+                        },
+                    ),
+                    "resource-claim-decode-standalone": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    ),
+                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
+                    ),
+                    # The user's config, rendered as JSON with its keys sorted.
+                    "epp-config": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {
+                                    "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
+                                    "readiness": {"policy": "SuccessfulCreate"},
+                                    "forProvider": {
+                                        "manifest": {
+                                            "apiVersion": "v1",
+                                            "kind": "ConfigMap",
+                                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                                            "data": {
+                                                "epp-config.yaml": (
+                                                    "{\n"
+                                                    '  "apiVersion": "llm-d.ai/v1alpha1",\n'
+                                                    '  "kind": "EndpointPickerConfig"\n'
+                                                    "}"
+                                                )
+                                            },
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                    ),
+                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 2 engine copies ready",
+                ),
+            ],
+        ),
+    ),
     # The function only asserts readiness for a resource it can see in observed
     # state.
     Case(
@@ -1205,6 +1545,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1302,6 +1643,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1464,6 +1806,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1611,6 +1954,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1700,6 +2044,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1802,6 +2147,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "resource-claim-main-standalone": _claim_template(
@@ -1958,6 +2304,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2049,6 +2396,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2140,6 +2488,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2228,6 +2577,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2309,6 +2659,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2393,6 +2744,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2474,6 +2826,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(
@@ -2558,6 +2911,7 @@ COMPOSE_CASES = [
                             "modelplane.ai/serving": "test-replica",
                             "modelplane.ai/workload": "test-replica-main-6b608",
                         },
+                        init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
                     "resource-claim-main-standalone": _claim_template(

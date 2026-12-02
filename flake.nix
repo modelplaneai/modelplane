@@ -116,9 +116,10 @@
     in
     {
       checks = forAllSystems (
-        { pkgs, ... }:
+        { pkgs, system, ... }:
         import ./nix/checks.nix {
           inherit pkgs self functionNames;
+          crossplane = (import ./nix/deps.nix { inherit pkgs; }).crossplane { inherit system; };
           pythonSet = import ./nix/python.nix {
             inherit
               pkgs

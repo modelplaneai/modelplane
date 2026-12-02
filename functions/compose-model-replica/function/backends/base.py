@@ -72,12 +72,11 @@ ROLE_STANDALONE = "Standalone"
 ROLE_LEADER = "Leader"
 ROLE_WORKER = "Worker"
 
-# Mount path the cache PVC is exposed at inside every engine pod. Intrinsic
-# to the cache contract; the deployment points the engine here.
+# The XRDs reserve these volume names and engine mount paths at admission.
+SHM_VOLUME = "dshm"
+SHM_MOUNT_PATH = "/dev/shm"
+CACHE_VOLUME = "model-cache"
 CACHE_MOUNT_PATH = "/mnt/models"
-
-# Volume name shared by the PVC volume and its mount.
-_CACHE_VOLUME = "model-cache"
 
 
 def cache_pvc_name(namespace: str, cache_name: str) -> str:
@@ -105,8 +104,8 @@ def cache_mounts(replica: v1alpha1.ModelReplica) -> tuple[list[dict], list[dict]
     # The PVC is ReadWriteMany, so every pod in the gang shares one read-write
     # mount; the hydration Job populates it once and serving pods read N times.
     return (
-        [{"name": _CACHE_VOLUME, "persistentVolumeClaim": {"claimName": pvc}}],
-        [{"name": _CACHE_VOLUME, "mountPath": CACHE_MOUNT_PATH}],
+        [{"name": CACHE_VOLUME, "persistentVolumeClaim": {"claimName": pvc}}],
+        [{"name": CACHE_VOLUME, "mountPath": CACHE_MOUNT_PATH}],
     )
 
 
@@ -656,6 +655,37 @@ def sidecar_containers(member: v1alpha1.Member) -> list[dict]:
     user chooses which pods of a gang run them.
     """
     return [c.model_dump(exclude_none=True) for c in member.template.spec.containers if c.name != "engine"]
+
+
+def pod_spec(member: v1alpha1.Member, engine: dict, cache_volumes: list[dict]) -> dict:
+    """Build the pod fields shared by the workload backends."""
+    template = member.template.spec
+    spec = {
+        "containers": [engine, *sidecar_containers(member)],
+        "volumes": [
+            {"name": SHM_VOLUME, "emptyDir": {"medium": "Memory"}},
+            *cache_volumes,
+            *(volume.model_dump(exclude_none=True) for volume in template.volumes or []),
+        ],
+    }
+    if template.initContainers:
+        spec["initContainers"] = [container.model_dump(exclude_none=True) for container in template.initContainers]
+    if template.imagePullSecrets:
+        spec["imagePullSecrets"] = [secret.model_dump(exclude_none=True) for secret in template.imagePullSecrets]
+    return spec
+
+
+def engine_template_fields(container: v1alpha1.Container, cache_mounts: list[dict]) -> dict:
+    """Merge the engine's mounts and pass through its startup and liveness probes."""
+    return {
+        "volumeMounts": [
+            # vLLM tensor parallelism and NIXL KV transfer need a large /dev/shm.
+            {"name": SHM_VOLUME, "mountPath": SHM_MOUNT_PATH},
+            *cache_mounts,
+            *(mount.model_dump(exclude_none=True) for mount in container.volumeMounts or []),
+        ],
+        **container.model_dump(include={"livenessProbe", "startupProbe"}, exclude_none=True),
+    }
 
 
 def serving_port(replica: v1alpha1.ModelReplica) -> int:
