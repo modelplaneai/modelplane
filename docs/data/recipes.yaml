@@ -23,6 +23,9 @@ vendors:
   - name: Poolside
     org: poolside
     icon: brand-poolside
+  - name: Amazon
+    org: Amazon-FMR
+    icon: brand-aws
 clouds:
   - name: AWS
     term: EKS

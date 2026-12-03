@@ -73,6 +73,12 @@ must meet what Modelplane would otherwise set up for you:
   call for NVIDIA GPU driver v565 or newer and NVIDIA Container Toolkit v1.18.0
   or newer, which provides the CDI the driver uses to expose GPUs to the
   container runtime. A provisioned cluster's node image includes this.
+- **No NVIDIA device plugin on nodes that use NVIDIA's DRA driver.** The
+  plugin and the DRA driver can both assign the same GPUs. eksctl installs
+  the plugin whenever it creates a GPU node group, so create GPU node groups
+  with `eksctl create nodegroup --install-nvidia-plugin=false`, or delete the
+  `nvidia-device-plugin-daemonset` DaemonSet in `kube-system` with `kubectl`
+  after each one.
 - **AMD GPU nodes that already run the amdgpu kernel driver.** The AMD GPU
   operator Modelplane installs has its driver management turned off.
 - **A `modelplane.ai/cpu=true` label on CPU pool nodes.** `dra-driver-cpu` runs

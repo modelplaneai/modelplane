@@ -187,7 +187,7 @@ Qwen3-Coder
 Kimi-K2
 Kimi
 K3.1
-B300
+B300s?
 MXFP4
 NVMe
 Llama
@@ -1309,3 +1309,9 @@ Shreya
 Lamhot
 Siagian
 SmolLM2?
+InferenceX
+DFlash
+DSpark
+HiCache
+eksctl
+DaemonSets?

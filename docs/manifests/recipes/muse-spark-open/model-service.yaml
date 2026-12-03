@@ -1,0 +1,17 @@
+# Name the model, ml-team/muse-spark-open, in an OpenAI request to an
+# InferenceGateway that serves it. The long timeouts cover agent requests with
+# large prompts and long reasoning.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelService
+metadata:
+  name: muse-spark-open
+  namespace: ml-team
+spec:
+  endpoints:
+  - name: muse-spark-open
+    selector:
+      matchLabels:
+        modelplane.ai/deployment: muse-spark-open
+  timeouts:
+    request: 1800s
+    idle: 1800s

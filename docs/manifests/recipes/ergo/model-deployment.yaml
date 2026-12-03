@@ -1,0 +1,79 @@
+# Amazon Ergo (1.1T, 55B active, MXFP4) served by a vLLM nightly as one
+# Standalone engine, tensor-parallel with expert parallelism across all 8 GPUs
+# of the node, at the model's full 1,048,576-token context.
+#
+# Selected flags:
+#   --speculative-config with Amazon-FMR/Ergo-dspark: DSpark speculative
+#     decoding, 8 draft tokens per step, with --draft-kv-pool for the draft's
+#     KV cache.
+#   --moe-backend=deep_gemm_mega_moe, --attention-config: the MoE and attention
+#     kernels this deployment was validated with; not tuned here.
+#   --override-generation-config: lifts the default output cap to 131,072
+#     tokens for long reasoning.
+#
+# Ergo is public, so no Hugging Face token is needed. There's no ModelCache
+# here: the engine downloads the ~626 GB of weights to the node's disk at
+# startup, so give the node a 1.5 TB root volume.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: ergo
+  namespace: ml-team
+spec:
+  replicas: 1
+  template:
+    spec:
+      clusterSelector:
+        matchLabels:
+          modelplane.ai/cloud: eks
+          modelplane.ai/capacity: spot
+      engines:
+      - name: ergo
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 8
+              selectors:
+              - cel: |
+                  device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].architecture == "Blackwell" && device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("250Gi")) >= 0
+          template:
+            spec:
+              containers:
+              - name: engine
+                image: vllm/vllm-openai:amazon-fmr-ergo@sha256:ce9a16ef7397842efaaaed5eaf41ac81a8c7eda3514bee23ebd9f8ffbe36b40b  # vLLM nightly, 2026-12-01
+                command: ["vllm", "serve"]
+                args:
+                - Amazon-FMR/Ergo
+                - --revision=746d7568105afa62f08e88f7632cef007897e1be
+                - --served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)
+                - --host=0.0.0.0
+                - --port=8000
+                - --tensor-parallel-size=8
+                - --enable-expert-parallel
+                - --max-model-len=1048576
+                - --max-num-seqs=64
+                - --max-num-batched-tokens=8192
+                - --enable-prefix-caching
+                - --async-scheduling
+                - --kv-cache-dtype=fp8
+                - --kv-cache-dtype-skip-layers=sliding_window
+                - --moe-backend=deep_gemm_mega_moe
+                - --attention-backend=FLASHINFER
+                - --enable-auto-tool-choice
+                - --tool-call-parser=ergo
+                - --tool-strict-level=function
+                - --reasoning-parser=ergo
+                - '--override-generation-config={"max_new_tokens": 131072}'
+                - --enable-batch-sharded-sampling
+                - '--speculative-config={"method":"dspark","model":"Amazon-FMR/Ergo-dspark","num_speculative_tokens":8,"attention_backend":"FLASH_ATTN","draft_sample_method":"probabilistic","rejection_sample_method":"block"}'
+                - --draft-kv-pool
+                - '--attention-config={"disable_flashinfer_q_quantization":true,"use_trtllm_attention":true,"flashinfer_balanced_decode":true,"flash_attn_balanced_decode":true}'
+                env:
+                - { name: VLLM_USE_RUST_FRONTEND, value: "1" }
+                - { name: VLLM_ENGINE_READY_TIMEOUT_S, value: "1800" }
+                - { name: VLLM_ERGO_SP_FUSED_ALL_GATHER_MIN_ROWS, value: "2048" }
+                - { name: VLLM_ENABLE_GEMM_RS, value: "1" }
+                - { name: PYTORCH_CUDA_ALLOC_CONF, value: "expandable_segments:True" }
+                - { name: HF_HUB_ENABLE_HF_TRANSFER, value: "1" }
