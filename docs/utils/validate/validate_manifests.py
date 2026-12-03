@@ -35,8 +35,9 @@ packages) are skipped — they aren't ours to validate here.
 An engine in a recipe is also checked against what the built-in MetricMappings
 read: a pinned engine version or a missing flag that leaves the engine's
 modelplane_* series empty fails here rather than on a user's cluster. A
-pre-release SGLang build, a non-release tag pinned by digest, gets the checks
-that don't depend on the version.
+pre-release build uses a non-release tag pinned by digest. For vLLM
+pre-releases, the validator skips the version-dependent metric checks. For
+SGLang pre-releases, it still checks for --enable-metrics.
 """
 
 from __future__ import annotations
@@ -127,8 +128,8 @@ def model_for(api_version: str, kind: str) -> type[pydantic.BaseModel] | None:
 _TAG = re.compile(r":v(\d+)\.(\d+)\.(\d+)")
 _VLLM_IMAGE = re.compile(r"(^|/)vllm/vllm-openai[:@]")
 _SGLANG_IMAGE = re.compile(r"(^|/)lmsysorg/sglang[:@]")
-# A pre-release SGLang build: a non-release tag pinned by digest, such as
-# lmsysorg/sglang:dev-kimi-k31-pro@sha256:...
+# A pre-release vLLM or SGLang build: a non-release tag pinned by digest, such
+# as lmsysorg/sglang:dev-kimi-k31-pro@sha256:...
 _PRERELEASE = re.compile(r":(?!v\d)[^:@/]+@sha256:")
 
 
@@ -160,10 +161,11 @@ def _container_problems(container: pydantic.BaseModel) -> list[str]:
     is_sglang = _SGLANG_IMAGE.search(image) is not None
     if not (is_vllm or is_sglang):
         return []
-    if version is None and not (is_sglang and _PRERELEASE.search(image)):
+    if version is None and not _PRERELEASE.search(image):
         return [f"pin {image} to a vX.Y.Z tag, so its engine can be checked against the built-in mappings"]
     if is_vllm:
-        if version < (0, 9, 2):
+        # A digest pins the build but doesn't identify its release version.
+        if version is not None and version < (0, 9, 2):
             return [
                 "vLLM before v0.9.2 doesn't publish vllm:kv_cache_usage_perc "
                 "or the prefix cache counters the built-in mappings read"
