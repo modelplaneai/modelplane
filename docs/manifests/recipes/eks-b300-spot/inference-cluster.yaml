@@ -1,0 +1,23 @@
+# Registers a bring-your-own EKS cluster and installs the serving stack onto it,
+# including the NVIDIA DRA driver, through the kubeconfig in the Secret.
+apiVersion: modelplane.ai/v1alpha1
+kind: InferenceCluster
+metadata:
+  name: eks-b300-spot
+  # Descriptive labels. The Muse and Ergo deployments select on capacity, so
+  # they can't land on an on-demand B300 cluster without their disk and token.
+  labels:
+    modelplane.ai/cloud: eks
+    modelplane.ai/region: us-east
+    modelplane.ai/capacity: spot
+spec:
+  cluster:
+    source: Existing
+    existing:
+      secretRef:
+        name: eks-b300-spot-kubeconfig
+        key: kubeconfig
+  nodePools:
+  - name: gpu-b300-8x-spot
+    className: eks-b300-8x-spot
+    nodeCount: 1

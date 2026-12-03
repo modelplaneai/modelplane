@@ -1,0 +1,17 @@
+# Name the model, ml-team/ergo, in an OpenAI request to an InferenceGateway
+# that serves it. The long timeouts cover agent requests with large prompts and
+# long reasoning.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelService
+metadata:
+  name: ergo
+  namespace: ml-team
+spec:
+  endpoints:
+  - name: ergo
+    selector:
+      matchLabels:
+        modelplane.ai/deployment: ergo
+  timeouts:
+    request: 1800s
+    idle: 1800s
