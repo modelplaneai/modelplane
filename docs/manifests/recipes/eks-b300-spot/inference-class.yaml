@@ -1,0 +1,25 @@
+# InferenceClass for a bring-your-own EKS p6-b300.48xlarge Spot node pool:
+# 8x NVIDIA B300 288GB over NVLink.
+#
+# No provisioning block: Modelplane doesn't provision Spot EKS node pools, so
+# this class describes nodes an eksctl Spot node group already runs. The GPUs
+# are DRA devices; nvidia-smi reports 275040 MiB per GPU, of which the class
+# advertises 260Gi. Label the pool's nodes modelplane.ai/pool=<pool name> and
+# taint them nvidia.com/gpu=true:NoSchedule.
+apiVersion: modelplane.ai/v1alpha1
+kind: InferenceClass
+metadata:
+  name: eks-b300-8x-spot
+spec:
+  description: "EKS p6-b300.48xlarge Spot, 8x NVIDIA B300 288GB"
+  devices:
+  - name: gpu
+    claim: DRA
+    driver: gpu.nvidia.com
+    deviceClassName: gpu.nvidia.com
+    count: 8
+    attributes:
+      architecture: { string: Blackwell }
+      cudaComputeCapability: { version: "10.3.0" }
+    capacity:
+      memory: { value: "260Gi" }
