@@ -1,0 +1,7 @@
+# Places every ModelReplica on every InferenceCluster. Without one, no replica
+# has a placement, and the deployments in 40-model-deployment.yaml never run.
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec: {}

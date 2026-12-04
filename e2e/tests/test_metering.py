@@ -29,7 +29,7 @@ def test_usage_record(serving: gateway.Serving, control_plane_client: gateway.Cl
     want = {
         "caller": "e2e",
         "service": "ml-team/mock",
-        "endpoint": "mp-ml-team-51733/mock-local-934fc-mock-demo-da96c-f8a13",
+        "endpoint": "mp-ml-team-51733/mock-local-934fc-mock-demo-ba437-36ce0",
         "served_model": "ml-team/mock-demo",
         "input_tokens": 12,
         "output_tokens": 9,

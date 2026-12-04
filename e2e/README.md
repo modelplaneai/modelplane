@@ -43,8 +43,8 @@ server exposes both, so the pod goes Ready without a real model or GPU.
 
 | Tested | Not tested |
 |---|---|
-| Fleet scheduling / placement (CEL vs declared capacity) | Real token generation (mock engine) |
-| `ModelDeployment` → `ModelReplica` → `ModelEndpoint` → `ModelService` wiring | Real GPU drivers / CUDA (fake DRA devices only) |
+| Fleet scheduling: a FleetScheduler binds each replica (CEL vs declared capacity) | Real token generation (mock engine) |
+| `ModelDeployment` → `ModelReplica` → `ModelReplicaBinding` → `ModelEndpoint` → `ModelService` wiring | Real GPU drivers / CUDA (fake DRA devices only) |
 | DRA `ResourceClaim` → fake device binding (the real allocation path) | Multi-node / disaggregated (`PrefillDecode`) serving |
 | Serving-stack install on a real (BYO) workload cluster | Cloud provisioning (EKS/GKE/Nebius) |
 | `InferenceGateway` + cross-cluster routing to the replica | Export to a real metrics backend (debug sink only) |
@@ -279,6 +279,7 @@ e2e/
     10-inference-gateway.yaml
     20-inference-class.yaml
     30-inference-cluster.yaml # source: Existing -> the workload cluster
+    35-fleet-scheduler.yaml   # places every replica on every cluster
     40-model-deployment.yaml
     50-model-service.yaml
     60-telemetry.yaml         # a TelemetryDestination with a debug sink
