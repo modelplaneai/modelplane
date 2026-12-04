@@ -254,17 +254,27 @@ member asking for a 24Ti volume and 2Ti for weights on a 24Ti class doesn't fit,
 and the scheduler reports it unschedulable instead of placing a pod that can't
 schedule.
 
-Modelplane reports a member that doesn't set headroom. Every ModelReplica sets
-an `EphemeralStorageSized` condition from its first reconcile. On an `emptyDir`
-provider it's `False` with reason `EphemeralStorageUnset`, naming the member,
-when a member requests local disk and has neither a `modelCacheRef` nor its own
-`ephemeral-storage`. Otherwise it's `True`, with reason `UserSized`,
-`ModelCached`, or `NoLocalDisk` when no member requests disk. On AKS, where the
-engine's ephemeral storage stays on the OS disk, it's `True` with reason
-`OSDiskEphemeralStorage`. The ModelDeployment derives its own
-`EphemeralStorageSized` from its replicas, as it does its other conditions:
-`False` if any replica's is, with that replica's message. The member still
-deploys, because the user may have sized the volumes to leave room.
+Every ModelReplica sets `EphemeralStorageSized` from its first reconcile. It
+reports `False` with `WaitingForCluster` until the InferenceCluster has a
+`status.providerConfigRef.name`. Once it knows the provider, it reports `True`
+with `NoLocalDisk` on any provider if no member requests local disk. On AKS, a
+replica with a local disk request reports `True` with `OSDiskEphemeralStorage`.
+On an `emptyDir` provider, any member that requests local disk and has neither
+a `modelCacheRef` nor its own `ephemeral-storage` makes the condition `False`
+with `EphemeralStorageUnset` and the member's name in the message. The member
+still deploys, because the user may have sized the volumes to leave room.
+If every member that requests disk has a `modelCacheRef` or sets an
+`ephemeral-storage` request or limit, the replica reports `True`. It uses
+`UserSized` if any such member sets `ephemeral-storage`, even with a
+`modelCacheRef`, and `ModelCached` if they all rely on their model caches.
+
+The ModelDeployment sets its own `EphemeralStorageSized` with the message
+`n of m replicas sized`. Here `n` counts placed replicas that report the
+condition as `True`, and `m` is `spec.replicas`. If the deployment has no
+placements, including when reconciliation exits before scheduling, it reports
+`False` with `NoReplicasScheduled`. It reports `True` with `AllReplicasSized`
+when `n` is positive and reaches `m`. In all other cases it is `False` with
+`ReplicasNotSized`.
 
 The cluster autoscaler grows a pool from a template node, which must have the
 disk too. GKE's reads local SSD ephemeral storage from the node pool. On EKS,
@@ -304,9 +314,9 @@ same device must fit in it together. On the `emptyDir` providers, where the
 node's allocatable ephemeral storage is roughly `size`, the engine's own
 `ephemeral-storage` counts too. That's its request, or its limit when it sets
 only a limit. Kubernetes defaults a missing request to the limit. On AKS the
-engine's ephemeral storage is on the OS disk, so only the requests count. The
-fleet scheduler records the matched requests with the member's placement, and
-the ModelReplica turns each into a volume. `capacity.requests` sizes `Volume`
+engine's ephemeral storage is on the OS disk, so only the volumes' requests
+count. The scheduler records the matched requests with the member's placement,
+and the ModelReplica turns each into a volume. `capacity.requests` sizes `Volume`
 devices only, and a `dra.cpu` claim still takes its size from the engine's `cpu`
 request. A request for a local disk device must set `size`, and one that sets
 `capacity.requests` must match a `Volume` device. The scheduler checks both when
