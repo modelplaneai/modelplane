@@ -78,10 +78,8 @@ def _namespace(meta: metav1.ObjectMeta | None) -> str:
     return meta.namespace
 
 
-# Node group management policies that exclude LateInitialize, so the
-# desiredSize we seed via initProvider is applied only at creation and then
-# left alone. The cluster autoscaler drives the ASG's desired capacity; without
-# this Crossplane would keep reverting desiredSize to nodeCount and fight it.
+# Exclude LateInitialize so the autoscaler owns desiredSize after creation.
+# Crossplane sets it on update only when EKS needs it raised to accept a new minimum.
 # (initProvider is a beta feature gated on enumerating management policies — the
 # default "*" still reconciles forProvider, defeating the purpose.)
 _ManagementPolicy = Literal["Observe", "Create", "Update", "Delete", "LateInitialize", "*"]
@@ -901,6 +899,14 @@ class Composer:
             if efa:
                 self._compose_efa_security_group()
 
+            node_group_name = f"nodegroup-{pool.name}"
+            scaling_config = ngv1beta1.ScalingConfig(minSize=pool.minNodeCount, maxSize=pool.maxNodeCount)
+            desired_size = self._observed_node_group_desired_size(node_group_name)
+            # EKS rejects a minimum above the current desired size.
+            min_size = pool.minNodeCount
+            if desired_size is not None and min_size is not None and desired_size < min_size:
+                scaling_config.desiredSize = min_size
+
             fp = ngv1beta1.ForProvider(
                 region=self.xr.spec.region,
                 amiType=_AMI_TYPE_GPU if pool.role == "GPU" else _AMI_TYPE_SYSTEM,
@@ -911,12 +917,7 @@ class Composer:
                     matchControllerRef=True,
                     matchLabels={_LABEL_ROLE: _ROLE_NODE},
                 ),
-                # min/max are ours to enforce; desiredSize is seeded via
-                # initProvider below so the autoscaler can move it freely.
-                scalingConfig=ngv1beta1.ScalingConfig(
-                    minSize=pool.minNodeCount,
-                    maxSize=pool.maxNodeCount,
-                ),
+                scalingConfig=scaling_config,
                 labels={_LABEL_POOL: pool.name},
             )
 
@@ -972,7 +973,7 @@ class Composer:
                 ]
 
             resource.update(
-                self.rsp.desired.resources[f"nodegroup-{pool.name}"],
+                self.rsp.desired.resources[node_group_name],
                 ngv1beta1.NodeGroup(
                     spec=ngv1beta1.Spec(
                         providerConfigRef=ngv1beta1.ProviderConfigRef(
@@ -987,6 +988,15 @@ class Composer:
                     ),
                 ),
             )
+
+    def _observed_node_group_desired_size(self, name: str) -> float | None:
+        observed = self.req.observed.resources.get(name)
+        if observed is None:
+            return None
+        status = ngv1beta1.Status.model_validate(resource.struct_to_dict(observed.resource).get("status", {}))
+        if not status.atProvider or not status.atProvider.scalingConfig:
+            return None
+        return status.atProvider.scalingConfig.desiredSize
 
     def _launch_template_name(self, pool: v1alpha1.NodePool) -> str:
         """Derive the EC2 launch template name for a pool that needs one.
