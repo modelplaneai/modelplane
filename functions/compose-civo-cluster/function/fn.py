@@ -75,8 +75,10 @@ _SYSTEM_POOL_NAME = "system"
 _SYSTEM_POOL_SIZE = "g4p.kube.small"
 _SYSTEM_POOL_NODES = 2
 
-# Labels written on Civo node pools' nodes. compose-model-deployment reads
-# these labels for GPU scheduling.
+# Labels written on Civo node pools' nodes. compose-model-replica pins each
+# engine pod to its pool by selecting _LABEL_POOL, the cluster agent finds a
+# pool's nodes by it, and compose-serving-stack picks the nodes to disable
+# NVLink on by it. Nothing in Modelplane reads _LABEL_GPU.
 _LABEL_GPU = "modelplane.ai/gpu"
 _LABEL_POOL = "modelplane.ai/pool"
 

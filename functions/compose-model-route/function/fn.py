@@ -639,8 +639,8 @@ class Composer:
         # route still serves. Keyed in desired state by the endpoint alone (unique
         # within a route), the composed object by both.
         # NOTE(negz): child_name joins its parts, so two distinct (route,
-        # endpoint) pairs could in theory collide within a namespace. Both parts
-        # are already hashed names, so it can't happen by accident - only a
+        # endpoint) pairs could in theory collide within a namespace. The route's
+        # name already ends in a hash, so it can't happen by accident - only a
         # malicious tenant brute-forcing the 5-char hash could force it, which the
         # soft namespace boundary doesn't try to defend against.
         name = resource.child_name(self.route_name, ep_name)

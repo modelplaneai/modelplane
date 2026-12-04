@@ -82,8 +82,9 @@ _SYSTEM_POOL_DISK_SIZE_GB = 100
 # requires recreating it. The name only has to differ from the pool's own.
 _SYSTEM_POOL_ROTATION_NAME = "systemtmp"
 
-# Labels written on node pools' nodes. compose-model-deployment reads these
-# labels for GPU scheduling.
+# Labels written on node pools' nodes. compose-model-replica pins each
+# engine pod to its pool by selecting _LABEL_POOL, and the cluster agent finds
+# a pool's nodes by it. Nothing in Modelplane reads _LABEL_GPU.
 _LABEL_GPU = "modelplane.ai/gpu"
 _LABEL_POOL = "modelplane.ai/pool"
 
