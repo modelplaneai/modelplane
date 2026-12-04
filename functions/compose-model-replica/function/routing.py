@@ -48,6 +48,7 @@ from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
+from function import placed
 from function.backends import base
 
 
@@ -259,7 +260,7 @@ def prefill_decode_routing_missing(replica: v1alpha1.ModelReplica) -> bool:
     return not (_user_routed(replica) and serving.endpointPicker is not None)
 
 
-def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
+def decode_without_sidecar(replica: placed.ModelReplica) -> bool:
     """Whether a PrefillDecode replica's decode serving pod runs only its engine.
 
     llm-d's picker sends a request's prefill through a sidecar in the decode

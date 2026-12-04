@@ -43,6 +43,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 
+from function import placed
 from function.backends import base
 
 # Label set only on the leader clique. Grove propagates clique labels to every
@@ -56,8 +57,8 @@ _LABEL_CLIQUE_ROLE = "modelplane.ai/clique-role"
 class GroveBackend:
     def build(
         self,
-        replica: v1alpha1.ModelReplica,
-        engine: v1alpha1.Engine,
+        replica: placed.ModelReplica,
+        engine: placed.Engine,
         provider_config: str,
         serving_label: str,
         stack: str,
@@ -77,7 +78,7 @@ class GroveBackend:
         cache_volumes, cache_volume_mounts = base.cache_mounts(replica)
         port = base.serving_port(replica)
 
-        def container(member: v1alpha1.Member, *, serving: bool) -> dict:
+        def container(member: placed.Member, *, serving: bool) -> dict:
             engine_container = base.engine_container(member)
             args = list(engine_container.args or [])
             c = {
@@ -122,7 +123,7 @@ class GroveBackend:
                     c["readinessProbe"] = engine_container.readinessProbe.model_dump(exclude_none=True)
             return c
 
-        def pod_spec(member: v1alpha1.Member, c: dict) -> dict:
+        def pod_spec(member: placed.Member, c: dict) -> dict:
             spec = base.pod_spec(member, c, cache_volumes)
             # KAI schedules Grove's PodGangs, and neither Grove nor KAI sets the
             # scheduler for us (see compose-serving-stack).
@@ -196,6 +197,8 @@ class GroveBackend:
         # The gang's preemptibility is read off the PodCliqueSet, by KAI's pod
         # grouper, and by Grove's KAI backend once it includes grove#992 (see
         # GROVE_PREEMPTIBILITY_LABEL).
+        # Grove's KAI backend also takes the gang's priority from the
+        # PodCliqueSet's priorityClassName, not its pods'.
         copies = int(engine.copies or 1)
         pod_clique_set = {
             "apiVersion": "grove.io/v1alpha1",
@@ -208,6 +211,7 @@ class GroveBackend:
             "spec": {
                 "replicas": 1,
                 "template": {
+                    "priorityClassName": base.priority_class_name(replica),
                     "cliqueStartupType": "CliqueStartupTypeExplicit",
                     "terminationDelay": "4h",
                     "headlessServiceConfig": {"publishNotReadyAddresses": True},
