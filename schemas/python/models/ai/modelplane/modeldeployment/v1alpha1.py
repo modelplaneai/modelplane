@@ -360,6 +360,10 @@ class SpecModel1(BaseModel):
     """
     Reference to a ModelCache in the same namespace. Optional for single-node engines; required for any engine that spans multiple nodes (a Leader with one or more Workers), since every pod in the gang mounts it.
     """
+    priorityClassName: constr(min_length=1, max_length=242) | None = None
+    """
+    Name of the ModelPriorityClass that says how important this deployment's replicas are. When the fleet has more work than GPUs, Modelplane places more important replicas first, and stops less important ones to make room for them. Omitted, the replicas have priority 0. A replica whose class doesn't exist waits with the reason PriorityClassNotFound, or if it's already placed, keeps its placement. Changing the class reorders the fleet at once but restarts no pods.
+    """
     serving: Serving | None = None
     """
     How the deployment is served from the cluster edge to its engines. Modelplane fronts the serving pods with an InferencePool and an endpoint picker in both modes. Unified (the default) serves prefill and decode on each engine. PrefillDecode serves them from the two engines marking those phases, with routing that sequences prefill then decode. Omitted means Unified.
@@ -401,7 +405,17 @@ class Condition(BaseModel):
 
 class Replicas(BaseModel):
     ready: int | None = None
+    """
+    How many replicas are at full capacity.
+    """
     total: int | None = None
+    """
+    How many ModelReplicas the deployment has, whether waiting for a cluster or not.
+    """
+    waiting: int | None = None
+    """
+    How many replicas have no placement. Each waits for a cluster, and its Scheduled condition says why.
+    """
 
 
 class Status(BaseModel):
