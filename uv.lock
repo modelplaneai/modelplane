@@ -514,7 +514,6 @@ name = "compose-model-deployment"
 version = "0.0.0"
 source = { editable = "functions/compose-model-deployment" }
 dependencies = [
-    { name = "cel-python" },
     { name = "click" },
     { name = "crossplane-function-sdk-python" },
     { name = "crossplane-models" },
@@ -523,7 +522,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cel-python", specifier = ">=0.3.0" },
     { name = "click", specifier = ">=8.1.0" },
     { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
     { name = "crossplane-models", editable = "schemas/python" },
