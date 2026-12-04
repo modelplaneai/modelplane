@@ -331,7 +331,7 @@ class NodePool(BaseModel):
 class Metadata(BaseModel):
     labels: dict[str, constr(max_length=63)] | None = Field(None, max_length=16)
     """
-    Labels stamped onto every ModelReplica and ModelEndpoint composed on this cluster.
+    Labels stamped onto every ModelEndpoint composed for a replica on this cluster.
     This is how a self-hosted endpoint gets its region: a ModelService selects endpoints by label, so a service scoped to a region selects only the endpoints in it. These are your labels, under your own prefix.
     """
 
@@ -361,7 +361,7 @@ class Spec(BaseModel):
     """
     placement: Placement | None = None
     """
-    Facts about where this cluster is, projected onto everything Modelplane composes here.
+    Facts about where this cluster is, projected onto the ModelEndpoints Modelplane composes for replicas here.
     """
     stack: Literal['Standard', 'Dynamo'] | None = 'Standard'
     """
@@ -461,7 +461,7 @@ class NodesByFreeDevice(BaseModel):
 class SchedulablePool(BaseModel):
     devices: list[Device] | None = Field(None, max_length=16)
     """
-    Devices copied from the pool's InferenceClass. ModelDeployment.nodeSelector matches against these.
+    Devices copied from the pool's InferenceClass. A FleetScheduler matches the nodeSelector of each engine member against these.
     """
     lastAllocationTime: AwareDatetime | None = None
     """
@@ -469,7 +469,7 @@ class SchedulablePool(BaseModel):
     """
     name: str
     """
-    Node pool name, matching spec.nodePools[].name. Used to pin a ModelReplica to a specific pool via spec.nodePoolName.
+    Node pool name, matching spec.nodePools[].name. A ModelReplicaBinding pins each engine to a pool by this name, in spec.engines[].nodePoolName.
     """
     nodes: int | None = None
     """
@@ -482,6 +482,10 @@ class SchedulablePool(BaseModel):
     observedNodes: conint(ge=0) | None = None
     """
     The nodes this pool has now, ready or not, as the cluster agent observes them. Absent until the agent reports on the pool, and while it can't observe it.
+    """
+    scaleUpBlocked: bool | None = None
+    """
+    True while the cluster agent reports that the cluster autoscaler can't add nodes to this pool for a pod that needs one, as when the cloud is out of the pool's instance type. A FleetScheduler then counts only the nodes the pool has, not the nodes it could grow to. Absent while the agent reports no such block.
     """
 
 
@@ -509,7 +513,7 @@ class Status(BaseModel):
     providerConfigRef: ProviderConfigRef | None = None
     schedulablePools: list[SchedulablePool] | None = Field(None, max_length=8)
     """
-    Schedulable node pools on this cluster - GPU and CPU alike; every pool whose class declares devices - derived from the referenced classes, the per-pool node counts, and what the cluster agent observes of each pool. ModelDeployment scheduling matches against these.
+    Schedulable node pools on this cluster - GPU and CPU alike; every pool whose class declares devices - derived from the referenced classes, the per-pool node counts, and what the cluster agent observes of each pool. A FleetScheduler places replicas onto these.
     """
 
 
