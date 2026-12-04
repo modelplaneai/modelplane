@@ -55,6 +55,7 @@
         "compose-coreweave-cluster"
         "compose-data-resource"
         "compose-eks-cluster"
+        "compose-fleet-scheduler"
         "compose-gke-cluster"
         "compose-inference-cluster"
         "compose-inference-gateway"

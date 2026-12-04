@@ -25,7 +25,7 @@
     enabled: true,
   },
   // config:recommended ignores tests/ directories, which would hide the Go
-  // module under functions/compose-model-deployment/tests/oracle from
+  // module under functions/compose-fleet-scheduler/tests/oracle from
   // vulnerability fixes.
   gomod: {
     ignorePaths: [],
