@@ -150,11 +150,11 @@ CLUSTER_PROVIDER_CONFIG_RESOURCE_KEY = "cluster-provider-config-kubernetes"
 # moment on upgrade.
 _DELETION_GUARD_RESOURCE_KEY = "usage-replicas"
 
-# Label stamped on ModelReplicas by compose-model-deployment, and on ModelRoutes
-# by compose-model-service, carrying the name of the InferenceCluster the object
-# is scheduled to. This function selects both by it to hold the deletion guard
-# and to find the namespaces whose mirror it must compose on the cluster. Kept
-# in sync with those functions' _LABEL_CLUSTER.
+# Label stamped on ModelReplicaBindings by compose-fleet-scheduler while they
+# place a replica, and on ModelRoutes by compose-model-service, carrying the name
+# of the InferenceCluster the object is scheduled to. This function selects both
+# by it to hold the deletion guard and to find the namespaces whose mirror it
+# must compose on the cluster. Kept in sync with those functions' _LABEL_CLUSTER.
 _LABEL_CLUSTER = "modelplane.ai/cluster"
 
 # A namespaced resource in control-plane namespace `ml-team` composes its objects
@@ -184,6 +184,10 @@ _NAMESPACE_SYSTEM = "modelplane-system"
 # condition Unknown, with this reason, when it can't observe the pool.
 _AGENT_CONDITION_HEALTHY = "Healthy"
 _AGENT_REASON_OBSERVATION_FAILED = "ObservationFailed"
+
+# The agent reports a pool's ScaleUpBlocked condition True when the cluster
+# autoscaler says it can't add a node for one of the pool's pending pods.
+_AGENT_CONDITION_SCALE_UP_BLOCKED = "ScaleUpBlocked"
 
 # provider-kubernetes stops receiving watch events once the token in a
 # cluster's kubeconfig expires, which on EKS is after 15 minutes. A watched
@@ -474,15 +478,15 @@ class Composer:
     def require_inputs(self) -> None:
         """Require every resource this function reads. See compose() for why up front.
 
-        The ModelReplicas and ModelRoutes scheduled to this cluster (by
-        _LABEL_CLUSTER), and the ModelCaches staging onto it, drive the deletion
-        guard and the mirrored namespaces; the InferenceGateways carry the
-        client CAs the cluster gateway must accept, and those running here also
-        drive the guard; and the InferenceClasses and CapacityReservations back
-        the node pools.
+        The ModelReplicaBindings placing replicas on this cluster and the
+        ModelRoutes scheduled to it (by _LABEL_CLUSTER), and the ModelCaches
+        staging onto it, drive the deletion guard and the mirrored namespaces;
+        the InferenceGateways carry the client CAs the cluster gateway must
+        accept, and those running here also drive the guard; and the
+        InferenceClasses and CapacityReservations back the node pools.
         """
         name = _name(self.xr.metadata)
-        for kind, key in (("ModelReplica", "model-replicas"), ("ModelRoute", "model-routes")):
+        for kind, key in (("ModelReplicaBinding", "bindings"), ("ModelRoute", "model-routes")):
             response.require_resources(
                 self.rsp,
                 name=key,
@@ -545,17 +549,18 @@ class Composer:
         deletion of its `of` resource until the Usage itself is gone.
 
         The guard is composed while any user is observed (required in
-        require_inputs): a ModelReplica or ModelRoute labelled for this cluster,
-        a ModelCache staging onto it, or an InferenceGateway running on it. When
-        the last goes the function stops composing it; if a delete was already
-        attempted, replayDeletion re-issues it once the ClusterUsage is gone.
+        require_inputs): a ModelReplica bound to this cluster, a ModelRoute
+        labelled for it, a ModelCache staging onto it, or an InferenceGateway
+        running on it. When the last goes the function stops composing it; if a
+        delete was already attempted, replayDeletion re-issues it once the
+        ClusterUsage is gone.
         """
         name = _name(self.xr.metadata)
         gateways = [
             igv1alpha1.InferenceGateway.model_validate(g) for g in request.get_required_resources(self.req, "gateways")
         ]
         in_use = {
-            "ModelReplicas": bool(request.get_required_resources(self.req, "model-replicas")),
+            "ModelReplicas": bool(request.get_required_resources(self.req, "bindings")),
             "ModelRoutes": bool(request.get_required_resources(self.req, "model-routes")),
             "ModelCaches": bool(self.caches_on_cluster()),
             "InferenceGateways": any(gw.spec.clusterName == name for gw in gateways),
@@ -651,11 +656,11 @@ class Composer:
         object whose own objects can't land.
         """
         name = _name(self.xr.metadata)
-        # Replicas and routes are label-selected to this cluster, so every one
+        # Bindings and routes are label-selected to this cluster, so every one
         # returned counts.
         namespaces = {
             _namespace(metav1.ObjectMeta.model_validate(o["metadata"]))
-            for key in ("model-replicas", "model-routes")
+            for key in ("bindings", "model-routes")
             for o in request.get_required_resources(self.req, key)
         }
         namespaces |= {_namespace(c.metadata) for c in self.caches_on_cluster()}
@@ -2592,9 +2597,9 @@ class Composer:
         many nodes it can have. We copy the class's devices verbatim so
         ModelDeployment.nodeSelector can match against them, and record the node
         count. Once the cluster agent has observed the pool, we also record the
-        nodes it has now and how many devices are free on them, which the
-        scheduler fits replicas against. Nothing here is specific to GPUs: a CPU
-        pool's dra.cpu device lists like any other.
+        nodes it has now, how many devices are free on them, and whether the
+        pool can grow, which the scheduler fits replicas against. Nothing here
+        is specific to GPUs: a CPU pool's dra.cpu device lists like any other.
         """
         pools = []
         for pool in self.xr.spec.nodePools or []:
@@ -2623,6 +2628,11 @@ class Composer:
                 # on the pool.
                 if observed.lastAllocationTime is not None:
                     schedulable.lastAllocationTime = observed.lastAllocationTime
+                if any(
+                    c.type == _AGENT_CONDITION_SCALE_UP_BLOCKED and c.status == "True"
+                    for c in observed.conditions or []
+                ):
+                    schedulable.scaleUpBlocked = True
             pools.append(schedulable)
         return pools
 

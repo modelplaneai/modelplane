@@ -34,6 +34,7 @@ the gateway pair, its PKI, and the Usages sequencing the pair's teardown
 ahead of the Envoy Gateway release.
 """
 
+import dataclasses
 from typing import Any, TypeVar
 
 import grpc
@@ -43,6 +44,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from crossplane.function.proto.v1 import run_function_pb2_grpc as grpcv1
 from models.ai.modelplane.infrastructure.servingstack import v1alpha1
 from models.ai.modelplane.metricmapping import v1alpha1 as mmv1alpha1
+from models.ai.modelplane.modelpriorityclass import v1alpha1 as mpcv1alpha1
 from models.ai.modelplane.telemetrydestination import v1alpha1 as tdv1alpha1
 from models.io.crossplane.m.helm.providerconfig import v1beta1 as helmpcv1beta1
 from models.io.crossplane.m.helm.release import v1beta1 as helmv1beta1
@@ -62,6 +64,13 @@ _T = TypeVar("_T", bound=pydantic.BaseModel)
 # composed-resource key, so Usage resourceSelectors can name any
 # component (or one doc of a bundle) mechanically.
 _LABEL_RESOURCE = "modelplane.ai/resource"
+
+# Label key every PriorityClass Object carries, so the stack can list them. See
+# compose_priority_classes.
+_LABEL_PRIORITY_CLASS = "modelplane.ai/priority-class"
+
+# Annotation Crossplane sets on a composed resource, valued with its key.
+_ANNOTATION_COMPOSITION_RESOURCE_NAME = "crossplane.io/composition-resource-name"
 
 # Annotation provider-helm reads as the Helm release name. The stack
 # lists carry the release name per Chart entry (mp-<chart>): stable
@@ -123,6 +132,15 @@ _CA_BUNDLE = "modelplane-cluster-ca"
 
 # Where the CAs whose client certificates the gateway accepts are assembled.
 _CLIENT_CA_BUNDLE = "modelplane-inference-gateway-cas"
+
+# Every ModelPriorityClass becomes a Kubernetes PriorityClass named with this
+# prefix, which keeps it clear of the system- names Kubernetes reserves. A
+# replica with no class has priority 0, and gets the PriorityClass named
+# without the prefix, which no ModelPriorityClass can map to.
+# compose-model-replica names the same PriorityClass on each engine pod, so the
+# two functions must change together.
+_PRIORITY_CLASS_PREFIX = "modelplane-"
+_DEFAULT_PRIORITY_CLASS = "modelplane"
 
 # A cert-manager Certificate is Ready once it has issued.
 _CERTIFICATE_READY_CEL = (
@@ -300,6 +318,17 @@ def _pc_name(xr: v1alpha1.ServingStack) -> str:
     return resource.child_name(_name(xr.metadata), "cluster")
 
 
+@dataclasses.dataclass
+class _PriorityClass:
+    """A Kubernetes PriorityClass to compose on the cluster."""
+
+    # The key of its Object, which includes its value.
+    key: str
+    name: str
+    value: int
+    description: str | None
+
+
 class FunctionRunner(grpcv1.FunctionRunnerServiceServicer):
     """A FunctionRunner handles gRPC RunFunctionRequests."""
 
@@ -357,6 +386,7 @@ class Composer:
         rendered = self.compose_components(components)
         rendered += self.compose_gateway()
         rendered += self.compose_gateway_pki()
+        self.compose_priority_classes()
         self.compose_collector()
         self.compose_component_usages(components)
         self.compose_gateway_usages()
@@ -789,6 +819,120 @@ class Composer:
         )
         rendered.append("gateway-client-auth")
         return rendered
+
+    def compose_priority_classes(self) -> None:
+        """Compose a Kubernetes PriorityClass for every ModelPriorityClass.
+
+        Each engine pod of a replica whose deployment names a ModelPriorityClass
+        names its PriorityClass, so the cluster binds the pods of more important
+        replicas first when devices free up. preemptionPolicy Never stops the
+        cluster preempting a pod to do so: which replicas stop to make room is
+        the fleet's decision.
+
+        Ready on arrival, like the collector. A ModelPriorityClass's value is
+        mutable, and gating the stack on its PriorityClass would take every
+        cluster out of the fleet's plan each time one changed.
+        """
+        pc_observed = self.provider_configs_observed()
+        pc = _pc_name(self.xr)
+        composing = self.priority_class_objects()
+        for c in self.priority_classes():
+            if c.key not in self.req.observed.resources:
+                if not pc_observed:
+                    continue
+                if others := [k for k in composing.get(c.name, []) if k != c.key]:
+                    response.normal(
+                        self.rsp, f"Waiting for PriorityClass {c.name} to be deleted by {', '.join(others)}"
+                    )
+                    continue
+            manifest: dict[str, Any] = {
+                "apiVersion": "scheduling.k8s.io/v1",
+                "kind": "PriorityClass",
+                "metadata": {"name": c.name},
+                "value": c.value,
+                "preemptionPolicy": "Never",
+            }
+            if c.description:
+                manifest["description"] = c.description
+            # No _LABEL_RESOURCE label: it's valued with the key, which holds a
+            # class's name, up to 242 characters and more than a label value
+            # holds.
+            resource.update(
+                self.rsp.desired.resources[c.key],
+                _k8s_object(pc, manifest, metav1.ObjectMeta(labels={_LABEL_PRIORITY_CLASS: "true"})),
+            )
+            self.rsp.desired.resources[c.key].ready = fnv1.READY_TRUE
+
+    def priority_classes(self) -> list[_PriorityClass]:
+        """The PriorityClasses to compose: one for every ModelPriorityClass, and one for replicas with none.
+
+        A replica with no class has priority 0 in the fleet's plan, so its pods
+        name a PriorityClass valued 0 rather than take the cluster's default.
+
+        A PriorityClass's value is immutable, and provider-kubernetes can't
+        replace an object to change one, so each Object is keyed by its class's
+        name and value. A new value deletes the old Object and creates a new
+        one, which succeeds once the old PriorityClass is gone. A pod the
+        cluster rejects in between is retried by its controller.
+        """
+        response.require_resources(
+            self.rsp,
+            name="priority-classes",
+            api_version="modelplane.ai/v1alpha1",
+            kind="ModelPriorityClass",
+        )
+        # The class for none is keyed without a suffix, so no
+        # ModelPriorityClass's key can collide with it.
+        classes = [
+            _PriorityClass(
+                key="priority-class",
+                name=_DEFAULT_PRIORITY_CLASS,
+                value=0,
+                description="Modelplane replicas with no ModelPriorityClass.",
+            )
+        ]
+        if "priority-classes" in self.req.required_resources:
+            classes += [
+                _PriorityClass(
+                    key=f"priority-class-{_name(mpc.metadata)}-{int(mpc.spec.value)}",
+                    name=_PRIORITY_CLASS_PREFIX + _name(mpc.metadata),
+                    value=int(mpc.spec.value),
+                    description=mpc.spec.description,
+                )
+                for mpc in self._parse("ModelPriorityClass", mpcv1alpha1.ModelPriorityClass, "priority-classes")
+            ]
+        return classes
+
+    def priority_class_objects(self) -> dict[str, list[str]]:
+        """The key of each Object on this cluster, by the name of the PriorityClass it composes.
+
+        provider-kubernetes deletes by name, and an Object it's deleting goes on
+        deleting whatever has its PriorityClass's name until its next
+        observation finds none. So a new Object isn't composed until no other
+        Object of this stack's is left composing the name, or it could create
+        the PriorityClass in between and have it deleted. Crossplane stops
+        referencing a deleted resource at once, so the old Object is found by
+        listing every PriorityClass Object instead.
+        """
+        response.require_resources(
+            self.rsp,
+            name="priority-class-objects",
+            api_version=_OBJECT_REF[0],
+            kind=_OBJECT_REF[1],
+            match_labels={_LABEL_PRIORITY_CLASS: "true"},
+            namespace=_namespace(self.xr.metadata),
+        )
+        pc = _pc_name(self.xr)
+        composing: dict[str, list[str]] = {}
+        for item in request.get_required_resources(self.req, "priority-class-objects"):
+            obj = k8sobjv1alpha1.Object.model_validate(item)
+            if obj.spec.providerConfigRef is None or obj.spec.providerConfigRef.name != pc:
+                continue
+            annotations = (obj.metadata.annotations if obj.metadata else None) or {}
+            composing.setdefault(obj.spec.forProvider.manifest["metadata"]["name"], []).append(
+                annotations[_ANNOTATION_COMPOSITION_RESOURCE_NAME]
+            )
+        return composing
 
     def compose_collector(self) -> None:
         """Compose the collector that gathers this cluster's telemetry.

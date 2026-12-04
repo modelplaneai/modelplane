@@ -20,6 +20,7 @@ serving resources. Backends return provider-kubernetes Objects; the dispatcher
 """
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from typing import Protocol
@@ -29,6 +30,8 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
+
+from function import placed
 
 
 def _name(meta: metav1.ObjectMeta | None) -> str:
@@ -50,8 +53,8 @@ class Backend(Protocol):
 
     def build(
         self,
-        replica: v1alpha1.ModelReplica,
-        engine: v1alpha1.Engine,
+        replica: placed.ModelReplica,
+        engine: placed.Engine,
         provider_config: str,
         serving_label: str,
         stack: str,
@@ -259,13 +262,19 @@ LABEL_WORKLOAD = "modelplane.ai/workload"
 # The collector reads them off the pod during service discovery and stamps them
 # on each series, so a MetricMapping needs no labels of its own and a series
 # merged across replicas keeps the identity all of them share. A replica's
-# ReplicaObservation also selects its pods by deployment, replica and engine (see
-# observation.compose), so renaming those breaks the scheduler's accounting.
+# ReplicaObservation also selects its pods by deployment, replica and placement
+# (see observation.compose), so renaming those breaks the scheduler's accounting.
 LABEL_DEPLOYMENT = "modelplane.ai/deployment"
 LABEL_REPLICA = "modelplane.ai/replica"
 LABEL_ENGINE = "modelplane.ai/engine"
 LABEL_ROLE = "modelplane.ai/role"
 LABEL_PHASE = "modelplane.ai/phase"
+
+# Pod label carrying the replica's remote name, which is derived from the
+# placement it was made for. A replica placed back on a cluster it just left has
+# the same deployment and replica index as the pods it left terminating there,
+# so only this tells the two placements' pods apart.
+LABEL_PLACEMENT = "modelplane.ai/placement"
 
 
 # Set on the ModelReplica by the composite that scheduled it.
@@ -345,6 +354,7 @@ def pod_metadata(
     user = member.template.metadata
     merged = dict((user.labels if user else None) or {})
     merged.update(telemetry_labels(replica, engine, member))
+    merged[LABEL_PLACEMENT] = _name(replica.metadata)
     merged.update(labels or {})
     meta: dict = {}
     if merged:
@@ -422,6 +432,17 @@ GROVE_SCHEDULER_NAME = "kai-scheduler"
 GROVE_QUEUE_LABEL = "kai.scheduler/queue"
 GROVE_QUEUE = "modelplane"
 
+# KAI never reads a PriorityClass's preemptionPolicy. It preempts a gang for a
+# higher-priority gang in the same queue unless the gang is non-preemptible,
+# and takes one below priority 100 as preemptible unless told otherwise. Every
+# Modelplane gang shares one queue, and which replicas stop is the fleet's
+# decision, so every gang is labelled non-preemptible. Grove's KAI backend,
+# which builds each gang's PodGroup in place of KAI's pod grouper, ignores the
+# label before ai-dynamo/grove#992, so compose-serving-stack also turns off
+# every KAI action that evicts.
+GROVE_PREEMPTIBILITY_LABEL = "kai.scheduler/preemptibility"
+GROVE_NON_PREEMPTIBLE = "non-preemptible"
+
 
 # Response resource keys. A replica's HTTPRoute keeps a stable key; each engine's
 # workload gets a key scoped by its backend and engine, and each member's claim
@@ -480,15 +501,18 @@ def member_role(member: v1alpha1.Member) -> str:
     return (member.role or ROLE_STANDALONE).lower()
 
 
-def claim_key(engine: v1alpha1.Engine, member: v1alpha1.Member) -> str:
+def claim_key(engine: v1alpha1.Engine, member: placed.Member) -> str:
     """Response key for a member's ResourceClaimTemplate.
 
     One per member that claims devices: a member's pods all claim the same
     devices through the same template (a template stamps a fresh claim per
     pod), but an engine's members may claim different devices, or none. The
     member role disambiguates - an engine has at most one member per role.
+    The key carries the template's spec hash, as its name does, so a template
+    replaced by one with another spec is deleted from the cluster rather than
+    left there when its Object is pointed at the new name.
     """
-    return f"{_CLAIM_KEY}-{engine.name}-{member_role(member)}"
+    return f"{_CLAIM_KEY}-{engine.name}-{member_role(member)}-{_claim_spec_hash(member)}"
 
 
 def workload_keys(replica: v1alpha1.ModelReplica, stack: str) -> list[str]:
@@ -504,6 +528,9 @@ _DRA_API_VERSION = "resource.k8s.io/v1"
 # ResourceClaimTemplate, and the suffix of the template's own name. Containers
 # reference individual requests within the claim.
 _POD_CLAIM_NAME = "devices"
+
+# Length of the hash of a ResourceClaimTemplate's spec, in its name and key.
+_CLAIM_SPEC_HASH_LEN = 5
 
 # CEL readiness query matching a Deployment's or LeaderWorkerSet's Available=True
 # condition. Both publish this condition but neither publishes a Ready
@@ -702,7 +729,7 @@ def readiness_probe(port: int) -> dict:
     }
 
 
-def engine_member(engine: v1alpha1.Engine, role: str) -> v1alpha1.Member | None:
+def engine_member(engine: placed.Engine, role: str) -> placed.Member | None:
     """The engine's member with this role, or None.
 
     An engine has at most one member of each role (a single Standalone, or one
@@ -719,7 +746,7 @@ def select_backend(engine: v1alpha1.Engine, stack: str) -> str:
     the cluster's chosen stack: Standard (a LeaderWorkerSet, the LLMD backend)
     or Dynamo (a Grove PodCliqueSet).
     """
-    if engine_member(engine, ROLE_STANDALONE) is not None:
+    if any((m.role or ROLE_STANDALONE) == ROLE_STANDALONE for m in engine.members):
         return NATIVE
     return GROVE if stack == "Dynamo" else LLMD
 
@@ -808,18 +835,31 @@ def grove_pcs_name(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine) -> s
     return f"{prefix}-{h}".replace(".", "-")
 
 
-def claim_template_name(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: v1alpha1.Member) -> str:
+def claim_template_name(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: placed.Member) -> str:
     """ResourceClaimTemplate name for a member.
 
     Per-replica, per-engine, per-member-role: derived from the same parts as
     engine_name (flat, not nested through engine_name's already-hashed result,
-    so the name reads replica-engine-role-devices-hash) so concurrent replicas
-    of the same deployment on one cluster stay distinct. One template serves
-    every pod of the member - a template stamps a fresh claim per pod - but an
-    engine's members may claim different devices, so each claiming member gets
-    its own.
+    so the name reads replica-engine-role-devices-spec-hash) so concurrent
+    replicas of the same deployment on one cluster stay distinct. One template
+    serves every pod of the member - a template stamps a fresh claim per pod -
+    but an engine's members may claim different devices, so each claiming
+    member gets its own.
+
+    Kubernetes rejects any change to a ResourceClaimTemplate's spec, so the
+    name carries a hash of it. A member whose device requests change, as when
+    its template is edited while its placement stays put, gets a new template,
+    and its pods roll onto it because their spec names it.
     """
-    return resource.child_name(_name(replica.metadata), engine.name, member_role(member), _POD_CLAIM_NAME)
+    return resource.child_name(
+        _name(replica.metadata), engine.name, member_role(member), _POD_CLAIM_NAME, _claim_spec_hash(member)
+    )
+
+
+def _claim_spec_hash(member: placed.Member) -> str:
+    """A short hash of the spec of a member's ResourceClaimTemplate."""
+    spec = json.dumps(claim_template_spec(member), sort_keys=True)
+    return hashlib.sha256(spec.encode()).hexdigest()[:_CLAIM_SPEC_HASH_LEN]
 
 
 def engine_resources(container: v1alpha1.Container, *, claim: bool) -> dict:
@@ -853,7 +893,7 @@ _CPU_DEVICE_CLASS = "dra.cpu"
 _CPU_CAPACITY = "dra.cpu/cpu"
 
 
-def invalid_cpu_claim(replica: v1alpha1.ModelReplica) -> str | None:
+def invalid_cpu_claim(replica: placed.ModelReplica) -> str | None:
     """Explain why a member's dra.cpu claim can't be sized, or None if every one can.
 
     A CPU claim takes the engine container's cpu request from one device
@@ -911,9 +951,28 @@ _POOL_TOLERATIONS = [
 # pod to schedule (documented on the InferenceClass XRD).
 _LABEL_POOL = "modelplane.ai/pool"
 
+# compose-serving-stack composes a Kubernetes PriorityClass named with this
+# prefix for every ModelPriorityClass, and one named without it for replicas
+# with none, on every cluster, so the two functions must change together.
+_PRIORITY_CLASS_PREFIX = "modelplane-"
+_DEFAULT_PRIORITY_CLASS = "modelplane"
 
-def place_pod(pod_spec: dict, replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: v1alpha1.Member) -> None:
-    """Constrain a member's serving pod to the placement the scheduler chose.
+
+def priority_class_name(replica: v1alpha1.ModelReplica) -> str:
+    """The Kubernetes PriorityClass a replica's engine pods name.
+
+    A replica with no priority class has priority 0 in the fleet's plan. It
+    names a PriorityClass valued 0 so a cluster ranks it the same way, rather
+    than by the cluster's default: a global default PriorityClass, or 50 on
+    KAI.
+    """
+    if replica.spec.priorityClassName:
+        return _PRIORITY_CLASS_PREFIX + replica.spec.priorityClassName
+    return _DEFAULT_PRIORITY_CLASS
+
+
+def place_pod(pod_spec: dict, replica: placed.ModelReplica, engine: placed.Engine, member: placed.Member) -> None:
+    """Constrain a member's serving pod to the placement its replica's binding chose.
 
     Pins the pod to its member's scheduled node pool, wires it to claim its
     devices via DRA through the member's claim, and tolerates every inference
@@ -921,14 +980,13 @@ def place_pod(pod_spec: dict, replica: v1alpha1.ModelReplica, engine: v1alpha1.E
     a LeaderWorkerSet leader or worker pod, or a Grove leader or worker clique
     pod.
 
-    The pool nodeSelector is what makes the scheduler's pool choice real: the
-    control-plane scheduler matched a pool and stamped the member's
+    The pool nodeSelector is what makes the FleetScheduler's pool choice real:
+    the scheduler matched a pool and its binding names the member's
     nodePoolName, but DRA would otherwise place the pod on any pool whose
-    devices satisfy the claim. Without the pin the control plane's per-pool
-    capacity accounting drifts from where pods actually run, and a
-    claim: Synthetic device (matched for placement but never claimed) isn't
-    enforced at all, since pool selection is its only enforcement. nodePoolName
-    is XRD-required, so it's always set.
+    devices satisfy the claim. Without the pin the fleet's per-pool capacity
+    accounting drifts from where pods actually run, and a claim: Synthetic
+    device (matched for placement but never claimed) isn't enforced at all,
+    since pool selection is its only enforcement.
 
     A claiming member's pods reference its ResourceClaimTemplate; a
     template-backed claim (not a shared ResourceClaim) gives each pod its own
@@ -936,8 +994,12 @@ def place_pod(pod_spec: dict, replica: v1alpha1.ModelReplica, engine: v1alpha1.E
     coordinator-only leader - gets no claim at all: only the pool pin places
     its pods, packed onto the gang's nodes by the cluster's scheduler. It still
     tolerates the pool taints, since the pool it rides along on carries one.
+
+    Every pod names its replica's PriorityClass, so the cluster binds the pods
+    of more important replicas first when devices free up.
     """
     pod_spec["nodeSelector"] = {_LABEL_POOL: member.nodePoolName}
+    pod_spec["priorityClassName"] = priority_class_name(replica)
     if member.deviceRequests:
         pod_spec["resourceClaims"] = [
             {"name": _POD_CLAIM_NAME, "resourceClaimTemplateName": claim_template_name(replica, engine, member)}
@@ -945,16 +1007,12 @@ def place_pod(pod_spec: dict, replica: v1alpha1.ModelReplica, engine: v1alpha1.E
     pod_spec.setdefault("tolerations", []).extend(_POOL_TOLERATIONS)
 
 
-def resource_claim_template(
-    replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: v1alpha1.Member, provider_config: str
-) -> k8sobjv1alpha1.Object:
-    """Compose a DRA ResourceClaimTemplate Object for a member.
+def claim_template_spec(member: placed.Member) -> dict:
+    """The spec of a member's DRA ResourceClaimTemplate.
 
-    Each resolved device request (stamped by compose-model-deployment from the
-    matched InferenceClass claim: DRA devices) becomes one DeviceRequest carrying
-    its DeviceClass, count, and CEL selectors verbatim. Only called for a member
-    with device requests; a claimless member composes no template. One template
-    serves every pod of the member, and DRA stamps a fresh claim per pod.
+    Each resolved device request (the DeviceClass the member's binding names,
+    with the count and CEL selectors of its nodeSelector) becomes one
+    DeviceRequest carrying them verbatim.
     """
     # Callers (the backends) gate this on `if member.deviceRequests`, so it's
     # only reached for a member that claims devices; a claimless member composes
@@ -981,13 +1039,24 @@ def resource_claim_template(
             assert container.resources is not None and container.resources.requests is not None
             exactly["capacity"] = {"requests": {_CPU_CAPACITY: str(container.resources.requests["cpu"])}}
         device_requests.append({"name": r.name, "exactly": exactly})
+    return {"spec": {"devices": {"requests": device_requests}}}
 
+
+def resource_claim_template(
+    replica: placed.ModelReplica, engine: placed.Engine, member: placed.Member, provider_config: str
+) -> k8sobjv1alpha1.Object:
+    """Compose a DRA ResourceClaimTemplate Object for a member.
+
+    Only called for a member with device requests; a claimless member composes
+    no template. One template serves every pod of the member, and DRA stamps a
+    fresh claim per pod.
+    """
     return wrap_object(
         provider_config,
         {
             "apiVersion": _DRA_API_VERSION,
             "kind": "ResourceClaimTemplate",
             "metadata": {"name": claim_template_name(replica, engine, member), "namespace": remote_namespace(replica)},
-            "spec": {"spec": {"devices": {"requests": device_requests}}},
+            "spec": claim_template_spec(member),
         },
     )

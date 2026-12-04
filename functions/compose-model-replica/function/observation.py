@@ -16,10 +16,11 @@
 
 The cluster agent, which the serving stack installs, reports on the pods a
 ReplicaObservation's selector matches. The replica relays whether every one of
-its pods has scheduled as its ModelPodsScheduled condition, and when the agent
-first saw its claims allocated on each pool as status.pools.
-compose-model-deployment reads both to tell which replicas a cluster's histogram
-of free devices accounts for.
+its pods has scheduled as its ModelPodsScheduled condition, and as status.pools
+when the agent first saw its claims allocated on each pool, and the nodes its
+devices are on there. compose-fleet-scheduler reads them to tell which
+replicas a cluster's histogram of free devices accounts for, and what
+preempting a replica would free.
 """
 
 from crossplane.function import resource
@@ -30,13 +31,14 @@ from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
+from function import placed
 from function.backends import base
 
 # The composed resource key of the replica's ReplicaObservation.
 KEY = "replica-observation"
 
 # The replica's ModelPodsScheduled condition. Its type and True status are a
-# contract with compose-model-deployment. A False status copies the agent's
+# contract with compose-fleet-scheduler. A False status copies the agent's
 # reason where it has one.
 CONDITION_TYPE = "ModelPodsScheduled"
 REASON_ALL_PODS_SCHEDULED = "AllPodsScheduled"
@@ -61,10 +63,13 @@ def compose(replica: v1alpha1.ModelReplica, provider_config: str) -> k8sobjv1alp
     """The Object creating the replica's ReplicaObservation on its cluster.
 
     It selects the replica's engine pods by the deployment and replica index
-    they carry, which together identify a replica within its namespace. The
-    endpoint picker carries both too, but no engine. The agent ignores a pod
-    without a replica label, so a replica its deployment didn't label gets no
-    observation.
+    they carry, which together identify a replica within its namespace, and by
+    the placement they were made for. Without the placement, a replica placed
+    back on a cluster it just left would select the terminating pods of its
+    last placement there, and be observed scheduled before its new pods exist.
+    The endpoint picker carries the deployment and index too, but no engine and
+    no placement. The agent ignores a pod without a replica label, so a replica
+    its deployment didn't label gets no observation.
 
     provider-kubernetes watches the ReplicaObservation, and polls it often in
     case the watch has stopped (see _POLL_INTERVAL), so the agent's reports
@@ -86,7 +91,11 @@ def compose(replica: v1alpha1.ModelReplica, provider_config: str) -> k8sobjv1alp
             metadata=metav1.ObjectMeta(name=meta.name, namespace=base.remote_namespace(replica)),
             spec=rov1alpha1.Spec(
                 podSelector=rov1alpha1.PodSelector(
-                    matchLabels={base.LABEL_DEPLOYMENT: deployment, base.LABEL_REPLICA: index},
+                    matchLabels={
+                        base.LABEL_DEPLOYMENT: deployment,
+                        base.LABEL_REPLICA: index,
+                        base.LABEL_PLACEMENT: meta.name,
+                    },
                     matchExpressions=[rov1alpha1.MatchExpression(key=base.LABEL_ENGINE, operator="Exists")],
                 ),
             ),
@@ -97,7 +106,7 @@ def compose(replica: v1alpha1.ModelReplica, provider_config: str) -> k8sobjv1alp
     return obj
 
 
-def agent_reports(cluster: icv1alpha1.InferenceCluster, replica: v1alpha1.ModelReplica) -> bool:
+def agent_reports(cluster: icv1alpha1.InferenceCluster, replica: placed.ModelReplica) -> bool:
     """Whether the cluster agent reports on any of the pools the replica's members are pinned to.
 
     The agent installs the ReplicaObservation CRD. An Object of a kind the
@@ -152,12 +161,23 @@ def pools(status: rov1alpha1.Status | None) -> list[v1alpha1.Pool]:
     """The pools the replica's devices are on, given the status the agent reported for it.
 
     Each carries the latest time the agent first saw one of the replica's claims
-    allocated devices on it, which compose-model-deployment compares with the
-    time its InferenceCluster publishes for the pool.
+    allocated devices on it, which compose-fleet-scheduler compares with the
+    time its InferenceCluster publishes for the pool. Each also carries the
+    pool's nodes the replica's devices are on, and how many of each DeviceClass,
+    from which compose-fleet-scheduler tells what preempting the replica
+    frees. The agent reports by node rather than by pod, so a pod restarting on
+    its node changes nothing here, and doesn't reconcile the FleetScheduler.
     """
     if status is None:
         return []
-    return [v1alpha1.Pool(name=p.name, lastAllocationTime=p.lastAllocationTime) for p in status.pools or []]
+    pools = []
+    for p in status.pools or []:
+        pool = v1alpha1.Pool(name=p.name, lastAllocationTime=p.lastAllocationTime)
+        # Set only when reported, so the status doesn't carry a null.
+        if p.nodes:
+            pool.nodes = [v1alpha1.Node(name=n.name, devices=n.devices) for n in p.nodes]
+        pools.append(pool)
+    return pools
 
 
 def status(observed: fnv1.Resource | None) -> rov1alpha1.Status | None:
@@ -177,7 +197,7 @@ def status(observed: fnv1.Resource | None) -> rov1alpha1.Status | None:
 def _expected_pods(replica: v1alpha1.ModelReplica) -> int:
     """How many engine pods the replica runs: a Worker's nodes, otherwise one, for each copy of each engine.
 
-    compose-model-deployment's scheduler charges a replica's pods by counting
+    compose-fleet-scheduler charges a replica's pods by counting
     them the same way, in _member_pods, so the two must agree.
     """
     return sum(

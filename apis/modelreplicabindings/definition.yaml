@@ -1,0 +1,319 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: modelreplicabindings.modelplane.ai
+spec:
+  group: modelplane.ai
+  names:
+    categories: [crossplane, modelplane, models]
+    kind: ModelReplicaBinding
+    plural: modelreplicabindings
+    shortNames: [mrb]
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    additionalPrinterColumns:
+    - name: CLUSTER
+      type: string
+      description: The InferenceCluster the replica is placed on, empty while it waits.
+      jsonPath: .spec.placement.clusterName
+    - name: WAITING
+      type: string
+      description: Why the replica has no placement.
+      jsonPath: .spec.waiting.reason
+    - name: DRAINING
+      type: string
+      description: Why the replica is draining before it stops.
+      jsonPath: .spec.placement.drain.reason
+    - name: FROZEN
+      type: string
+      description: Why the FleetScheduler leaves the replica's placement as it is.
+      jsonPath: .spec.placement.frozen.reason
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        description: >-
+          A ModelReplicaBinding is a FleetScheduler's decision about one
+          ModelReplica, with the replica's name and namespace. It either
+          places the replica on a cluster or says why the replica waits.
+          Modelplane composes one for every replica a FleetScheduler selects,
+          so you don't author them.
+        properties:
+          spec:
+            type: object
+            description: >-
+              Either the replica's placement or the reason it waits, never
+              both. The FleetScheduler writes it, because a function can't
+              write the status of a resource another function composes.
+            x-kubernetes-validations:
+            - rule: "has(self.waiting) != has(self.placement)"
+              message: "exactly one of waiting and placement must be set"
+            properties:
+              waiting:
+                type: object
+                required: [reason]
+                description: Set while the replica has no placement.
+                properties:
+                  reason:
+                    type: string
+                    enum:
+                    - NoMatchingCluster
+                    - InsufficientCapacity
+                    - Queued
+                    - PriorityClassNotFound
+                    - PriorityClassInvalid
+                    - ReplicaInvalid
+                    description: >-
+                      Why the replica waits. NoMatchingCluster: no Ready
+                      cluster could run it, even an empty one, given its
+                      selector, tolerations, devices and cache.
+                      InsufficientCapacity: clusters match, but none has room,
+                      and preempting less important replicas wouldn't make
+                      enough, or its class never preempts. Queued: it would
+                      fit, but replicas ahead of it in the order take the room
+                      first. PriorityClassNotFound: it names a
+                      ModelPriorityClass that doesn't exist.
+                      PriorityClassInvalid: it names a ModelPriorityClass that
+                      doesn't match its schema. ReplicaInvalid: the replica
+                      doesn't match its schema, or a nodeSelector doesn't
+                      compile. The FleetScheduler's events say why.
+              placement:
+                type: object
+                required: [clusterName, scheduledTime, engines]
+                description: >-
+                  Set while the replica has a placement. The replica's function
+                  composes its workload onto the cluster the placement names.
+                x-kubernetes-validations:
+                - rule: "self.engines.all(e, e.members.exists(m, has(m.deviceRequests)))"
+                  message: "at least one member of each engine must carry deviceRequests"
+                - rule: "!(has(self.holds) && has(self.drain))"
+                  message: "a placement can't have both holds and a drain"
+                properties:
+                  clusterName:
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                    description: Name of the InferenceCluster the replica is placed on.
+                  scheduledTime:
+                    type: string
+                    format: date-time
+                    description: >-
+                      When the replica was placed on its cluster, and unchanged
+                      while it stays there. A replica placed back on a cluster
+                      it left gets a new time, so its objects on the cluster
+                      don't collide with the terminating ones.
+                  priorityClassName:
+                    type: string
+                    minLength: 1
+                    maxLength: 242
+                    description: >-
+                      Name of the ModelPriorityClass the replica's pods take,
+                      as the Kubernetes PriorityClass modelplane-<name>. It's
+                      fixed for this placement: Kubernetes resolves a pod's
+                      priority when it creates the pod, and a replica that
+                      changes class doesn't restart. Omitted when the replica
+                      names no class, and its pods take the PriorityClass
+                      modelplane.
+                  engines:
+                    type: array
+                    description: >-
+                      Where each of the replica's engines runs, with an entry
+                      for every engine and every member of the ModelReplica.
+                    minItems: 1
+                    maxItems: 8
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    items:
+                      type: object
+                      required: [name, members]
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 63
+                          description: Name of the replica's engine.
+                        members:
+                          type: array
+                          minItems: 1
+                          maxItems: 2
+                          x-kubernetes-list-type: map
+                          x-kubernetes-list-map-keys: [role]
+                          items:
+                            type: object
+                            required: [role, nodePoolName]
+                            properties:
+                              role:
+                                type: string
+                                enum: [Standalone, Leader, Worker]
+                                description: The role of the engine's member.
+                              nodePoolName:
+                                type: string
+                                minLength: 1
+                                maxLength: 40
+                                description: >-
+                                  Name of the node pool on the cluster the
+                                  member's pods run on. Every member of an
+                                  engine runs on one pool.
+                              deviceRequests:
+                                type: array
+                                description: >-
+                                  The DRA requests the member's pods claim
+                                  devices through, from the DeviceClasses of
+                                  the pool's InferenceClass. The count and
+                                  selectors of each stay on the replica's
+                                  nodeSelector, under the same name. Omitted
+                                  when the member claims no devices.
+                                minItems: 1
+                                maxItems: 16
+                                x-kubernetes-list-type: map
+                                x-kubernetes-list-map-keys: [name]
+                                items:
+                                  type: object
+                                  required: [name, deviceClassName]
+                                  properties:
+                                    name:
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 63
+                                      description: >-
+                                        Name of the device request in the
+                                        member's nodeSelector.
+                                    deviceClassName:
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                      description: >-
+                                        Cluster-scoped DRA DeviceClass the
+                                        request claims through.
+                  timeoutStartTime:
+                    type: string
+                    format: date-time
+                    description: >-
+                      When the placement's timeout starts, for a replica that
+                      preempted others. Its pods can't bind until its victims
+                      finish draining, so the FleetScheduler sets this to when
+                      their drain ends, and the timeout starts then rather than
+                      at scheduledTime. Omitted for a replica that preempted
+                      none.
+                  holds:
+                    type: array
+                    description: >-
+                      The room this replica keeps on its victims' nodes, by
+                      pool. The replica preempted less important replicas for
+                      it, and its pods haven't all bound yet. The FleetScheduler
+                      charges a hold against its nodes until they do, so no
+                      other replica takes the room.
+                    maxItems: 16
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [nodePoolName]
+                    items:
+                      type: object
+                      required: [nodePoolName, nodes]
+                      properties:
+                        nodePoolName:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                          description: Name of the node pool the nodes belong to.
+                        nodes:
+                          type: array
+                          minItems: 1
+                          maxItems: 512
+                          x-kubernetes-list-type: map
+                          x-kubernetes-list-map-keys: [name]
+                          items:
+                            type: object
+                            required: [name, devices]
+                            properties:
+                              name:
+                                type: string
+                                minLength: 1
+                                maxLength: 253
+                                description: Name of the node.
+                              devices:
+                                type: object
+                                description: >-
+                                  How many devices the hold keeps on the node,
+                                  keyed by DeviceClass.
+                                maxProperties: 32
+                                additionalProperties:
+                                  type: integer
+                                  format: int32
+                                  minimum: 0
+                  drain:
+                    type: object
+                    required: [reason, startTime]
+                    description: >-
+                      Set while the replica is leaving a cluster that still
+                      exists. Its deployment withdraws its ModelEndpoint, and
+                      after the FleetScheduler's drain period the scheduler
+                      returns it to waiting. The replica keeps its placement
+                      meanwhile.
+                    x-kubernetes-validations:
+                    - rule: "has(self.preemptorRef) == (self.reason == 'Preempted')"
+                      message: "preemptorRef must be set if and only if reason is Preempted"
+                    properties:
+                      reason:
+                        type: string
+                        enum: [Preempted, ClusterUnsuitable, NotSelected]
+                        description: >-
+                          Why the replica is leaving. Preempted: a more
+                          important replica needs its room. ClusterUnsuitable:
+                          the cluster no longer matches the replica or the
+                          scheduler's clusterSelector, has a NoExecute taint the
+                          replica doesn't tolerate, or has no pool that
+                          satisfies a member. NotSelected: the replica's
+                          namespace left the scheduler's namespaceSelector.
+                      startTime:
+                        type: string
+                        format: date-time
+                        description: When the replica began draining.
+                      preemptorRef:
+                        type: object
+                        required: [namespace, name]
+                        description: >-
+                          The ModelReplica this one is draining for, when the
+                          reason is Preempted. It may be in another namespace.
+                          The replica stops draining, and keeps its placement,
+                          if the preemptor leaves the cluster or its pods all
+                          bind before the drain ends.
+                        properties:
+                          namespace:
+                            type: string
+                            minLength: 1
+                            maxLength: 63
+                            description: Namespace of the preempting ModelReplica.
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 253
+                            description: Name of the preempting ModelReplica.
+                  frozen:
+                    type: object
+                    required: [reason]
+                    description: >-
+                      Set while the FleetScheduler can't read what the
+                      placement depends on. It leaves the placement as it was,
+                      neither charging nor preempting the replica, nor moving
+                      it, until it can read it again.
+                    properties:
+                      reason:
+                        type: string
+                        enum: [ReplicaInvalid, PriorityClassInvalid, ClusterInvalid]
+                        description: >-
+                          What the FleetScheduler can't read. ReplicaInvalid:
+                          the replica doesn't match its schema, or a
+                          nodeSelector doesn't compile. PriorityClassInvalid:
+                          its ModelPriorityClass doesn't match its schema.
+                          ClusterInvalid: its InferenceCluster doesn't match
+                          its schema. The FleetScheduler's events say why.
+          status:
+            type: object
+            properties:
+              conditions:
+                type: array
+                items:
+                  type: object

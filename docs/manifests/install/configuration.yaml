@@ -1,6 +1,7 @@
 # The Modelplane Crossplane Configuration. Installing it adds the Modelplane
-# APIs (InferenceGateway, InferenceClass, InferenceCluster, ModelDeployment,
-# ModelCache, ModelService) and the composition functions that reconcile them.
+# APIs (InferenceGateway, InferenceClass, InferenceCluster, FleetScheduler,
+# ModelPriorityClass, ModelDeployment, ModelCache, ModelService) and the
+# composition functions that reconcile them.
 apiVersion: pkg.crossplane.io/v1
 kind: Configuration
 metadata:

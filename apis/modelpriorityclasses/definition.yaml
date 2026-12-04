@@ -1,0 +1,91 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: modelpriorityclasses.modelplane.ai
+spec:
+  group: modelplane.ai
+  names:
+    categories: [crossplane, modelplane, platform]
+    kind: ModelPriorityClass
+    plural: modelpriorityclasses
+    shortNames: [mpc]
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    additionalPrinterColumns:
+    - name: VALUE
+      type: integer
+      description: How important the replicas of deployments naming this class are.
+      jsonPath: .spec.value
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        # Every InferenceCluster gets a Kubernetes PriorityClass named
+        # modelplane-<name>, and a PriorityClass's name is a DNS subdomain of
+        # at most 253 characters.
+        x-kubernetes-validations:
+        - rule: "size(self.metadata.name) <= 242"
+          message: "a ModelPriorityClass's name can be at most 242 characters"
+        properties:
+          spec:
+            type: object
+            required: [value]
+            description: >-
+              How important the replicas of the ModelDeployments that name this
+              class are. When a fleet has more work than GPUs, Modelplane places
+              more important replicas first, and stops less important ones to
+              make room for them. A deployment that names no class has priority
+              0.
+
+              Modelplane also creates a Kubernetes PriorityClass named
+              modelplane-<name> on every InferenceCluster, with this value and
+              preemptionPolicy Never, and gives each engine pod of the
+              deployments that name this class that PriorityClass. A cluster then
+              binds the pods of more important replicas first, but never
+              preempts a pod to do so. A pod keeps the value its
+              PriorityClass had when Kubernetes created it, so a new value
+              reaches only the pods created after it.
+
+              A FleetScheduler composes a ClusterUsage for each class a placed
+              replica uses, which blocks deleting the class while one does.
+            properties:
+              value:
+                type: integer
+                format: int32
+                minimum: -2147483648
+                maximum: 1000000000
+                description: >-
+                  The priority of the replicas of the deployments that name this
+                  class. A higher value is more important. Like the value of a
+                  Kubernetes PriorityClass, it's at most one billion. Unlike
+                  one, it's mutable: the FleetScheduler reads it when it plans,
+                  so a new value reorders the fleet on the next pass without
+                  restarting a pod.
+              preemptionPolicy:
+                type: string
+                enum: [PreemptLowerPriority, Never]
+                default: PreemptLowerPriority
+                description: >-
+                  Whether the replicas of the deployments that name this class
+                  stop less important replicas to make room, like a Kubernetes
+                  PriorityClass's preemptionPolicy. PreemptLowerPriority: they
+                  preempt lower-priority replicas when they fit nowhere. Never:
+                  they wait their turn ahead of less important replicas, but
+                  never preempt. Either way, more important replicas can
+                  preempt them. The PriorityClass each cluster gets never
+                  preempts, whatever this says.
+              description:
+                type: string
+                maxLength: 1024
+                description: >-
+                  Human-readable description of when to use this class.
+          status:
+            type: object
+            properties:
+              conditions:
+                type: array
+                items:
+                  type: object

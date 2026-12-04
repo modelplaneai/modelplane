@@ -45,7 +45,7 @@ covers what it needs as you reach it.
 
 0. [Try Modelplane locally]({{< ref "getting-started/local-demo.md" >}}): spin up local clusters and use synthetic GPUs to see the Modelplane workflow.
 1. [Install the control plane]({{< ref "/install" >}}): install Modelplane on a Kubernetes cluster.
-2. [Build the platform]({{< ref "getting-started/build-the-platform.md" >}}): provision your first GPU cluster.
+2. [Build the platform]({{< ref "getting-started/build-the-platform.md" >}}): provision your first GPU cluster and a fleet scheduler.
 3. [Deploying a model]({{< ref "getting-started/deploying-a-model.md" >}}): serve a model and send it a request.
 4. [Scale the platform]({{< ref "getting-started/scale-the-platform.md" >}}): grow to a multi-region fleet.
 5. [Scale the model]({{< ref "getting-started/scale-the-model.md" >}}): serve the model from two regions behind one endpoint.

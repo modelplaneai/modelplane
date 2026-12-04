@@ -1,0 +1,5 @@
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec: {}

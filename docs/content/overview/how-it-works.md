@@ -35,6 +35,14 @@ model, and Modelplane composes the rest.
       <span class="mp-chip-name">InferenceCluster</span>
       <span class="mp-chip-desc">A Kubernetes cluster in the fleet, provisioned by Modelplane or brought as-is.</span>
     </a>
+    <a class="mp-chip" href="{{< ref "/platform/fleet-scheduler" >}}">
+      <span class="mp-chip-name">FleetScheduler</span>
+      <span class="mp-chip-desc">Places every replica on a cluster, in priority order, and makes room for important work when GPUs run short.</span>
+    </a>
+    <a class="mp-chip" href="{{< ref "/platform/model-priority-class" >}}">
+      <span class="mp-chip-name">ModelPriorityClass</span>
+      <span class="mp-chip-desc">How important a model's replicas are when the fleet has more work than GPUs.</span>
+    </a>
   </div>
   <div class="mp-lane mp-lane--ml">
     <div class="mp-lane-title">ML team creates</div>
@@ -57,6 +65,10 @@ model, and Modelplane composes the rest.
       <span class="mp-chip-name">ModelReplica</span>
       <span class="mp-chip-desc">One complete serving instance on a specific cluster.</span>
     </a>
+    <a class="mp-chip" href="{{< ref "/platform/fleet-scheduler#bindings" >}}">
+      <span class="mp-chip-name">ModelReplicaBinding</span>
+      <span class="mp-chip-desc">The scheduler's decision about one replica: the cluster it runs on, or why it waits.</span>
+    </a>
     <a class="mp-chip" href="{{< ref "/models/model-endpoint" >}}">
       <span class="mp-chip-name">ModelEndpoint</span>
       <span class="mp-chip-desc">A reachable endpoint, one per replica or set manually for an external provider.</span>
@@ -76,9 +88,11 @@ run continuously:
 1. **Provisioning.** From an `InferenceCluster`, Modelplane creates a full cluster 
    and its GPU node pools, or brings in a cluster you already run on
    any Kubernetes, and installs the serving stack on each.
-2. **Scheduling.** A two-level scheduler places work: it pins each `ModelReplica`
-   to a cluster and pool whose hardware meets the model's requirements, then the
-   cluster's own scheduler binds the GPUs to the serving pods through DRA.
+2. **Scheduling.** A `FleetScheduler` places the whole fleet's work in priority
+   order: it pins each `ModelReplica` to a cluster and pool whose hardware meets
+   the model's requirements, and makes less important replicas wait or stop when
+   GPUs run short. The cluster's own scheduler then binds the GPUs to the
+   serving pods through DRA.
 3. **Autoscaling.** Replicas are the scaling axis. Scaling a `ModelDeployment`'s
    `spec.replicas` adds or removes whole serving instances through the standard
    Kubernetes scale subresource, so `kubectl scale` or a KEDA `ScaledObject` work
@@ -121,18 +135,23 @@ For each replica, the scheduler picks a `(cluster, pool)` in two steps:
 
 An agent on each cluster reports the free devices on each pool's nodes, and the
 scheduler fits replicas against those, so replicas share a node when it has
-room. Replicas are pinned to their cluster once placed and stay there across
-reconciles; if a cluster is deleted, the scheduler re-places its replicas
-elsewhere. [How it schedules]({{< ref "/architecture/scheduling.md" >}})
-covers the placement rules and their limits in full.
+room. A replica that fits nowhere waits, and its `Scheduled` condition says why.
+The `FleetScheduler` places waiting replicas highest priority first in one pass
+over the fleet, and a replica can stop lower-priority replicas to make room. It
+records each decision in a `ModelReplicaBinding`. Placed replicas stay where
+they are across passes. If a cluster is deleted, its replicas go back to waiting
+and the scheduler places them elsewhere. [How it schedules]({{< ref
+"/architecture/scheduling.md" >}}) covers the placement rules and their limits
+in full.
 
 ## Deploying a model
 
-Creating a `ModelDeployment` starts the whole loop. The scheduler discovers the
-ready clusters (filtered by your label selector if you set one) and pins each
-replica to a cluster whose pools fit its engines' device requests. Modelplane
-composes a `ModelReplica` on each chosen cluster, turns it into the right
-serving workload there, creates a `ModelEndpoint` per replica, and your
+Creating a `ModelDeployment` starts the whole loop. Modelplane creates a
+`ModelReplica` for each replica you asked for. The `FleetScheduler` considers
+the ready clusters (filtered by your label selector if you set one) and pins
+each replica to a cluster whose pools fit its engines' device requests.
+Modelplane turns each placed `ModelReplica` into the right serving workload on
+its cluster, creates a `ModelEndpoint` per serving replica, and your
 `ModelService` routes traffic across them under one stable model name on the
 gateway. Scale the deployment up or down and the same loop re-converges.
 

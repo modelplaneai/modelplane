@@ -10,6 +10,10 @@ from pydantic import AwareDatetime, BaseModel, Field, conint, constr
 from ....io.k8s.apimachinery.pkg.apis.meta import v1
 
 
+class ClusterSelector(BaseModel):
+    matchLabels: dict[str, str] | None = None
+
+
 class CompositionRef(BaseModel):
     name: str
 
@@ -45,23 +49,14 @@ class Selector(BaseModel):
     cel: constr(min_length=1, max_length=10240) | None = None
 
 
-class DeviceRequest(BaseModel):
+class Device(BaseModel):
     count: conint(ge=1, le=64) | None = 1
-    """
-    How many devices to claim.
-    """
-    deviceClassName: constr(min_length=1, max_length=253)
-    """
-    Cluster-scoped DRA DeviceClass to claim through, from the matched InferenceClass device.
-    """
     name: constr(min_length=1, max_length=63)
-    """
-    Request name; becomes the DeviceRequest name.
-    """
-    selectors: list[Selector] | None = Field(None, max_length=8)
-    """
-    DRA CEL selectors copied verbatim from the nodeSelector request, ANDed in the DeviceRequest.
-    """
+    selectors: list[Selector] = Field(..., max_length=8, min_length=1)
+
+
+class NodeSelector(BaseModel):
+    devices: list[Device] = Field(..., max_length=16, min_length=1)
 
 
 class Metadata(BaseModel):
@@ -177,15 +172,9 @@ class Worker(BaseModel):
 
 
 class Member(BaseModel):
-    deviceRequests: list[DeviceRequest] | None = Field(
-        None, max_length=16, min_length=1
-    )
+    nodeSelector: NodeSelector | None = None
     """
-    Resolved DRA device requests for the member's matched pool. The parent ModelDeployment's compose function joins the member's nodeSelector requests with the matched InferenceClass devices and stamps the claim: DRA devices here. This function turns each into a DeviceRequest in the member's DRA ResourceClaimTemplate. Absent when the member claims no devices - it carried no nodeSelector, or its requests matched only synthetic devices - in which case its pods get no ResourceClaim and only the pool pin places them. Never present and empty. At least one member of each engine always carries requests: the scheduler only places an engine where some member yields a claimable device.
-    """
-    nodePoolName: constr(min_length=1)
-    """
-    Name of the node pool on the pinned InferenceCluster the scheduler selected for this member. The scheduler pins every member to a specific pool, so this is always set - a member with no device requests of its own is pinned to its engine's pool.
+    The per-node device request for this member's pods, inherited verbatim from the parent ModelDeployment's member. The FleetScheduler matches it against a candidate pool's InferenceClass devices, and the replica's binding names the DeviceClass that serves each request. Omitted, the member claims no devices and schedules onto its engine's pool.
     """
     role: Literal['Standalone', 'Leader', 'Worker'] | None = 'Standalone'
     template: Template
@@ -238,10 +227,17 @@ class Serving(BaseModel):
     router: Literal['EndpointPicker'] | None = None
 
 
+class Toleration(BaseModel):
+    effect: Literal['NoSchedule', 'NoExecute'] | None = None
+    key: str | None = None
+    operator: Literal['Exists', 'Equal'] | None = 'Equal'
+    value: str | None = None
+
+
 class SpecModel1(BaseModel):
-    clusterName: constr(min_length=1)
+    clusterSelector: ClusterSelector | None = None
     """
-    Name of the InferenceCluster this replica is pinned to. Replicas are pinned at creation time. If the cluster is temporarily unavailable the replica stays pinned and the parent ModelDeployment surfaces the degraded state via its conditions. If the cluster is deleted entirely the parent ModelDeployment re-places the replica on another viable cluster.
+    The clusters the replica may run on: the parent ModelDeployment's clusterSelector merged with its ModelCache's. A replica with a modelCacheRef also needs a cluster with cache storage.
     """
     crossplane: Crossplane | None = None
     """
@@ -249,15 +245,23 @@ class SpecModel1(BaseModel):
     """
     engines: list[Engine] = Field(..., max_length=8, min_length=1)
     """
-    The replica's inference engines, mirroring the parent ModelDeployment's engines with the scheduler's placement resolved onto each member: the pool the scheduler pinned the member to (nodePoolName) and the DRA device requests resolved from that pool's InferenceClass devices (deviceRequests). The members of one replica are co-scheduled onto a single cluster, but may land on different pools - the scheduler prefers one pool per engine and splits members only when no pool satisfies them all.
+    The replica's inference engines, mirroring the parent ModelDeployment's engines. The members of one replica are co-scheduled onto a single cluster, and every member of an engine onto a single pool. The replica's ModelReplicaBinding says which.
     """
     modelCacheRef: ModelCacheRef | None = None
     """
     Optional reference to a ModelCache mounted into the engine pods. Inherited verbatim from the parent ModelDeployment.
     """
+    priorityClassName: constr(min_length=1, max_length=242) | None = None
+    """
+    Name of the ModelPriorityClass the parent ModelDeployment names. The FleetScheduler reads the class's value when it orders the fleet, and omitted, the replica has priority 0. Its engine pods take the Kubernetes PriorityClass modelplane-<name> that the replica's binding records when it places the replica, or modelplane when the replica names no class. The serving stack creates these on every InferenceCluster.
+    """
     serving: Serving | None = None
     """
     Serving, inherited verbatim from the parent ModelDeployment. Both modes front the serving pods with an InferencePool and an endpoint picker, which endpointPicker can configure. PrefillDecode also role-labels the engine each marks with its phase.
+    """
+    tolerations: list[Toleration] | None = None
+    """
+    Tolerations the replica's InferenceCluster must satisfy, inherited verbatim from the parent ModelDeployment.
     """
 
 
@@ -270,6 +274,17 @@ class Condition(BaseModel):
     type: str
 
 
+class Node(BaseModel):
+    devices: dict[str, conint(ge=0)] = Field(..., max_length=32)
+    """
+    How many of the replica's devices are on the node, keyed by the DeviceClass they were requested from.
+    """
+    name: constr(max_length=253)
+    """
+    Name of the node.
+    """
+
+
 class Pool(BaseModel):
     lastAllocationTime: AwareDatetime
     """
@@ -279,9 +294,17 @@ class Pool(BaseModel):
     """
     Node pool name, matching the InferenceCluster's spec.nodePools[].name.
     """
+    nodes: list[Node] | None = Field(None, max_length=512)
+    """
+    The pool's nodes the replica's devices are attached to, with how many devices of each DeviceClass the replica holds on each, as the cluster agent observes them. The scheduler uses them to tell what stopping the replica would free.
+    """
 
 
 class Status(BaseModel):
+    clusterName: str | None = None
+    """
+    Name of the InferenceCluster the replica's binding places it on. Omitted while the replica waits for one, or has no binding.
+    """
     conditions: list[Condition] | None = None
     """
     Conditions of the resource.
@@ -289,6 +312,14 @@ class Status(BaseModel):
     pools: list[Pool] | None = Field(None, max_length=16)
     """
     The pools whose nodes this replica's devices are attached to, as the cluster agent observes them.
+    """
+    remoteName: constr(max_length=63) | None = None
+    """
+    The name the replica's objects on its cluster derive theirs from, which includes a hash of scheduledTime. It's also the path segment the replica's ModelEndpoint routes to. Read it only while scheduledTime matches the binding's.
+    """
+    scheduledTime: AwareDatetime | None = None
+    """
+    When the replica was placed on its cluster, from its binding. The FleetScheduler reads pools only while this matches the binding's scheduledTime, so it ignores reports about an earlier placement.
     """
 
 

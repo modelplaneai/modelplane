@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 from crossplane.function import resource
 from crossplane.function.proto.v1 import run_function_pb2 as fnv1
-from function import routing
+from function import placed, routing
 from function.backends import base, grove, llmd, native
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
@@ -43,7 +43,7 @@ class BuildCase:
     name: str
     reason: str
     backend: base.Backend
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     provider_config: str
     serving_label: str
     stack: str
@@ -56,7 +56,7 @@ class SelectBackendCase:
 
     name: str
     reason: str
-    engine: v1alpha1.Engine
+    engine: placed.Engine
     stack: str
     want: str
 
@@ -67,7 +67,7 @@ class InvalidCpuClaimCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: str | None
 
 
@@ -77,7 +77,7 @@ class CacheMountsCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: tuple[list[dict], list[dict]]
 
 
@@ -87,7 +87,7 @@ class CacheEnvCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: list[dict]
 
 
@@ -98,7 +98,7 @@ class ApplyCase:
     name: str
     reason: str
     composed: dict[str, dict]
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     provider_config: str
     stack: str
     want: dict[str, dict]
@@ -120,7 +120,7 @@ class RemoteNamespaceCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: str
 
 
@@ -130,7 +130,7 @@ class LwsNameCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: str
 
 
@@ -140,7 +140,7 @@ class GrovePcsNameCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     want: str
 
 
@@ -173,10 +173,33 @@ class TelemetryLabelsCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
-    engine: v1alpha1.Engine
-    member: v1alpha1.Member
+    replica: placed.ModelReplica
+    engine: placed.Engine
+    member: placed.Member
     want: dict[str, str]
+
+
+@dataclasses.dataclass
+class ClaimTemplateCase:
+    """A test case for base.claim_key and base.claim_template_name."""
+
+    name: str
+    reason: str
+    replica: placed.ModelReplica
+    # The member's key, then its template's name.
+    want: tuple[str, str]
+
+
+@dataclasses.dataclass
+class PlacePodCase:
+    """A test case for base.place_pod."""
+
+    name: str
+    reason: str
+    replica: placed.ModelReplica
+    engine: placed.Engine
+    member: placed.Member
+    want: dict
 
 
 def _route(*, name: str, path: str, pool: str) -> dict:
@@ -519,6 +542,7 @@ def _deployment(
                                 "containers": containers,
                                 "volumes": volumes,
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
@@ -578,6 +602,7 @@ def _leader_worker_set(
                                 "metadata": {
                                     "labels": {
                                         "modelplane.ai/engine": "main",
+                                        "modelplane.ai/placement": serving,
                                         "modelplane.ai/role": "Leader",
                                         "modelplane.ai/serving": serving,
                                         "modelplane.ai/lws-role": "leader",
@@ -587,6 +612,7 @@ def _leader_worker_set(
                                     "containers": leader_containers,
                                     "volumes": leader_volumes,
                                     "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                    "priorityClassName": "modelplane",
                                     "resourceClaims": [
                                         {
                                             "name": "devices",
@@ -602,12 +628,17 @@ def _leader_worker_set(
                             },
                             "workerTemplate": {
                                 "metadata": {
-                                    "labels": {"modelplane.ai/engine": "main", "modelplane.ai/role": "Worker"}
+                                    "labels": {
+                                        "modelplane.ai/engine": "main",
+                                        "modelplane.ai/placement": serving,
+                                        "modelplane.ai/role": "Worker",
+                                    }
                                 },
                                 "spec": {
                                     "containers": worker_containers,
                                     "volumes": worker_volumes,
                                     "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                    "priorityClassName": "modelplane",
                                     "resourceClaims": [
                                         {
                                             "name": "devices",
@@ -655,7 +686,7 @@ def _scaling_group(*, pcs_name: str) -> dict:
     }
 
 
-def _pod_clique_set(*, name: str, cliques: list[dict]) -> dict:
+def _pod_clique_set(*, name: str, priority_class: str, cliques: list[dict]) -> dict:
     """The Object composing a Leader/Worker engine's PodCliqueSet, from its leader and worker cliques."""
     return {
         "spec": {
@@ -669,10 +700,15 @@ def _pod_clique_set(*, name: str, cliques: list[dict]) -> dict:
                 "manifest": {
                     "apiVersion": "grove.io/v1alpha1",
                     "kind": "PodCliqueSet",
-                    "metadata": {"name": name, "namespace": "mp-ml-team-51733"},
+                    "metadata": {
+                        "name": name,
+                        "namespace": "mp-ml-team-51733",
+                        "labels": {"kai.scheduler/preemptibility": "non-preemptible"},
+                    },
                     "spec": {
                         "replicas": 1,
                         "template": {
+                            "priorityClassName": priority_class,
                             "cliqueStartupType": "CliqueStartupTypeExplicit",
                             "terminationDelay": "4h",
                             "headlessServiceConfig": {"publishNotReadyAddresses": True},
@@ -738,17 +774,17 @@ def _replica(
     *,
     name: str | None,
     namespace: str,
-    cluster_name: str,
+    priority_class_name: str | None,
     labels: dict[str, str] | None,
     model_cache_ref: v1alpha1.ModelCacheRef | None,
     serving: v1alpha1.Serving | None,
-    engines: list[v1alpha1.Engine],
-) -> v1alpha1.ModelReplica:
+    engines: list[placed.Engine],
+) -> placed.ModelReplica:
     """A ModelReplica."""
-    return v1alpha1.ModelReplica(
+    return placed.ModelReplica(
         metadata=metav1.ObjectMeta(name=name, namespace=namespace, labels=labels),
-        spec=v1alpha1.SpecModel1(
-            clusterName=cluster_name,
+        spec=placed.Spec(
+            priorityClassName=priority_class_name,
             modelCacheRef=model_cache_ref,
             serving=serving,
             engines=engines,
@@ -780,20 +816,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -826,11 +862,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -854,7 +891,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # A sidecar takes 8000, so the engine declares its http port elsewhere, and
@@ -870,20 +909,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -923,11 +962,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -957,7 +997,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # Containers set their own resources; the engine's sit beside its device
@@ -972,20 +1014,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1032,11 +1074,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1072,7 +1115,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # An unnamed port 8000 on the engine is its http port, not a second entry.
@@ -1086,20 +1131,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1133,11 +1178,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1162,7 +1208,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # See #378.
@@ -1176,20 +1224,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1226,12 +1274,13 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "example.com/role": "standalone",
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1256,7 +1305,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # Two replicas of one deployment on the same cluster, this one and
@@ -1268,20 +1319,20 @@ BUILD_CASES = [
         replica=_replica(
             name="dep-clusterA",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1314,11 +1365,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="dep-clusterA-main-3d1d5",
-                claim_template_name="dep-clusterA-main-standalone-devices-145eb",
+                claim_template_name="dep-clusterA-main-standalone-devices-bdee5-9f721",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "dep-clusterA",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "dep-clusterA",
                         "modelplane.ai/workload": "dep-clusterA-main-3d1d5",
@@ -1342,8 +1394,8 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="dep-clusterA-main-standalone-devices-145eb", count=1
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="dep-clusterA-main-standalone-devices-bdee5-9f721", count=1
             ),
         },
     ),
@@ -1357,20 +1409,20 @@ BUILD_CASES = [
         replica=_replica(
             name="dep-clusterB",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1403,11 +1455,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="dep-clusterB-main-d6c52",
-                claim_template_name="dep-clusterB-main-standalone-devices-5a8a8",
+                claim_template_name="dep-clusterB-main-standalone-devices-bdee5-35e83",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "dep-clusterB",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "dep-clusterB",
                         "modelplane.ai/workload": "dep-clusterB-main-d6c52",
@@ -1431,8 +1484,8 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="dep-clusterB-main-standalone-devices-5a8a8", count=1
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="dep-clusterB-main-standalone-devices-bdee5-35e83", count=1
             ),
         },
     ),
@@ -1448,20 +1501,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="prefill",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1486,15 +1539,15 @@ BUILD_CASES = [
                         )
                     ],
                 ),
-                v1alpha1.Engine(
+                placed.Engine(
                     name="decode",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1527,11 +1580,12 @@ BUILD_CASES = [
         want={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -1555,14 +1609,17 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-bdee5-01252",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "decode",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-decode-4b27b",
@@ -1586,7 +1643,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-bdee5": _claim_template(
+                name="r-decode-standalone-devices-bdee5-01252", count=1
+            ),
         },
     ),
     # resources.claims is a list-map keyed on name alone, so N device requests
@@ -1601,21 +1660,21 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com", count=8),
-                                v1alpha1.DeviceRequest(name="nic", deviceClassName="nic.nvidia.com", count=8),
+                                placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com", count=8),
+                                placed.DeviceRequest(name="nic", deviceClassName="nic.nvidia.com", count=8),
                             ],
                             template=v1alpha1.Template(
                                 spec=v1alpha1.Spec(
@@ -1639,11 +1698,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-a0233-a1002",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1669,7 +1729,7 @@ BUILD_CASES = [
             ),
             # Written out because it's the only claim template that asks for
             # more than GPUs, which is all _claim_template builds.
-            "resource-claim-main-standalone": {
+            "resource-claim-main-standalone-a0233": {
                 "spec": {
                     "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
                     "readiness": {"policy": "SuccessfulCreate"},
@@ -1677,7 +1737,10 @@ BUILD_CASES = [
                         "manifest": {
                             "apiVersion": "resource.k8s.io/v1",
                             "kind": "ResourceClaimTemplate",
-                            "metadata": {"name": "r-main-standalone-devices-f456f", "namespace": "mp-ml-team-51733"},
+                            "metadata": {
+                                "name": "r-main-standalone-devices-a0233-a1002",
+                                "namespace": "mp-ml-team-51733",
+                            },
                             "spec": {
                                 "spec": {
                                     "devices": {
@@ -1716,20 +1779,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1758,11 +1821,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1796,7 +1860,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # Kubernetes expands $(VAR) left to right, so Modelplane's own entries must
@@ -1808,20 +1874,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1855,11 +1921,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -1896,7 +1963,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # A Standalone engine on a Dynamo cluster with a cache is as valid a P2P
@@ -1919,20 +1988,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -1961,11 +2030,12 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -2027,7 +2097,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
     ),
     # There's no flag injection or bootstrap. The worker addresses the leader
@@ -2045,27 +2117,28 @@ BUILD_CASES = [
     BuildCase(
         name="GroveGang",
         reason=(
-            "A Leader/Worker engine on Grove composes a PodCliqueSet with its members' commands verbatim, an observed "
-            "scaling group, and a claim template for each member."
+            "A Leader/Worker engine on Grove composes a PodCliqueSet, labelled with its cliques for KAI's modelplane "
+            "queue and as non-preemptible, naming its replica's PriorityClass with its pods, with its members' "
+            "commands verbatim, an observed scaling group, and a claim template for each member."
         ),
         backend=grove.GroveBackend(),
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name="production",
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2092,12 +2165,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2135,14 +2208,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane-production",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2179,10 +2255,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane-production",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -2209,8 +2286,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2239,10 +2318,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane-production",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -2267,8 +2347,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # A Grove leader behind a sidecar, and a worker carrying its own ports and
@@ -2283,20 +2363,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2329,12 +2409,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2374,14 +2454,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2423,10 +2506,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -2453,8 +2537,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2485,10 +2571,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -2513,8 +2600,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     BuildCase(
@@ -2524,20 +2611,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2565,12 +2652,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2608,14 +2695,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2653,10 +2743,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -2683,8 +2774,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2713,10 +2806,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -2741,8 +2835,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Multi-NIC RDMA nodes need VLLM_HOST_IP from status.podIP so the engine
@@ -2754,20 +2848,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2802,12 +2896,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -2845,14 +2939,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2893,10 +2990,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -2923,8 +3021,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2953,10 +3053,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -2981,8 +3082,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Grove propagates a clique's labels and annotations to its pods (#378).
@@ -2996,20 +3097,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3040,12 +3141,12 @@ BUILD_CASES = [
                                 ),
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3087,15 +3188,18 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "example.com/role": "leader",
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "annotations": {"example.com/config": "leader"},
@@ -3133,10 +3237,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -3164,8 +3269,10 @@ BUILD_CASES = [
                         "labels": {
                             "example.com/role": "worker",
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "annotations": {"example.com/config": "worker"},
                         "spec": {
@@ -3195,10 +3302,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -3223,8 +3331,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # A coordinator-only leader, like a vLLM DP head running
@@ -3239,16 +3347,16 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             template=v1alpha1.Template(
@@ -3267,12 +3375,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3310,14 +3418,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3353,6 +3464,7 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "tolerations": [
                                     {
                                         "key": "nvidia.com/gpu",
@@ -3377,8 +3489,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3407,10 +3521,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -3435,7 +3550,7 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # The scheduler may split a gang across pools when no single pool satisfies
@@ -3448,20 +3563,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="head",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3488,12 +3603,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3531,14 +3646,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3575,10 +3693,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "head"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -3605,8 +3724,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3635,10 +3756,11 @@ BUILD_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -3663,8 +3785,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Pointing HF_HUB_CACHE at the mount lets each clique's own --model=<repo>
@@ -3679,20 +3801,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="kimi"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3711,12 +3833,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3750,14 +3872,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3825,10 +3950,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -3855,8 +3981,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3917,10 +4045,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -3945,8 +4074,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     BuildCase(
@@ -3959,20 +4088,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="kimi"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -3999,12 +4128,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4038,14 +4167,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -4118,10 +4250,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -4148,8 +4281,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -4210,10 +4345,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -4238,8 +4374,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Each pod publishes itself as a source independently, so the worker needs
@@ -4254,20 +4390,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4294,12 +4430,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4337,14 +4473,17 @@ BUILD_CASES = [
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
             "workload-grove-main": _pod_clique_set(
                 name="r-main-bb4e3",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -4417,10 +4556,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-75a31-5345b",
                                     }
                                 ],
                                 "tolerations": [
@@ -4447,8 +4587,10 @@ BUILD_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "main",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -4513,10 +4655,11 @@ BUILD_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-75a31-bcdb5",
                                     }
                                 ],
                                 "tolerations": [
@@ -4541,8 +4684,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # The worker followers never serve, so without the serving label the
@@ -4561,20 +4704,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4591,12 +4734,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4624,8 +4767,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -4668,8 +4811,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # LWS names a LeaderWorkerSet's headless Service after it, so its webhook
@@ -4685,20 +4828,20 @@ BUILD_CASES = [
         replica=_replica(
             name="qwen2.5",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4715,12 +4858,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4748,8 +4891,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="lws-qwen2-5-main-b2784-6d975",
                 serving="qwen2.5",
-                leader_claim_template_name="qwen2.5-main-leader-devices-5743a",
-                worker_claim_template_name="qwen2.5-main-worker-devices-4d4ac",
+                leader_claim_template_name="qwen2.5-main-leader-devices-75a31-75a69",
+                worker_claim_template_name="qwen2.5-main-worker-devices-75a31-32506",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -4792,8 +4935,12 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="qwen2.5-main-leader-devices-5743a", count=8),
-            "resource-claim-main-worker": _claim_template(name="qwen2.5-main-worker-devices-4d4ac", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(
+                name="qwen2.5-main-leader-devices-75a31-75a69", count=8
+            ),
+            "resource-claim-main-worker-75a31": _claim_template(
+                name="qwen2.5-main-worker-devices-75a31-32506", count=8
+            ),
         },
     ),
     # Each member has its own template, so a container the user adds to the
@@ -4805,20 +4952,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4842,12 +4989,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4875,8 +5022,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -4920,8 +5067,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # A Worker doesn't serve: its ports pass through and nothing probes it.
@@ -4932,20 +5079,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -4964,12 +5111,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5004,8 +5151,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5050,8 +5197,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Modelplane is unopinionated about the engine: each member's command passes
@@ -5067,20 +5214,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5107,12 +5254,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5150,8 +5297,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5204,8 +5351,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     BuildCase(
@@ -5215,20 +5362,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=2,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5245,12 +5392,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=3),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5278,8 +5425,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=2,
                 size=4,
                 leader_containers=[
@@ -5322,8 +5469,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
     # Only the native and Grove backends wire ModelExpress, and only on Dynamo,
@@ -5336,20 +5483,20 @@ BUILD_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="c"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5366,12 +5513,12 @@ BUILD_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -5399,8 +5546,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5463,8 +5610,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
     ),
 ]
@@ -5480,16 +5627,16 @@ def test_build(case: BuildCase) -> None:
     assert _sorted(objects=_to_dicts(objects=got)) == _sorted(objects=case.want), case.reason
 
 
-def _cpu_member(*, cpu_request: str | None, count: int) -> v1alpha1.Member:
+def _cpu_member(*, cpu_request: str | None, count: int) -> placed.Member:
     """A Standalone member claiming count dra.cpu devices, its engine requesting cpu_request CPUs (None for none)."""
     resources = None
     if cpu_request is not None:
         resources = v1alpha1.Resources(requests={"cpu": cpu_request}, limits={"cpu": cpu_request})
-    return v1alpha1.Member(
+    return placed.Member(
         role="Standalone",
         nodePoolName="cpu-pool",
         deviceRequests=[
-            v1alpha1.DeviceRequest(
+            placed.DeviceRequest(
                 name="cpu",
                 deviceClassName="dra.cpu",
                 count=count,
@@ -5510,38 +5657,38 @@ def _cpu_member(*, cpu_request: str | None, count: int) -> v1alpha1.Member:
     )
 
 
-def _cpu_replica(*, cpu_request: str | None, count: int) -> v1alpha1.ModelReplica:
+def _cpu_replica(*, cpu_request: str | None, count: int) -> placed.ModelReplica:
     """A one-engine replica of one _cpu_member."""
     return _replica(
         name="r",
         namespace="ml-team",
-        cluster_name="cluster-a",
+        priority_class_name=None,
         labels=None,
         model_cache_ref=None,
         serving=None,
-        engines=[v1alpha1.Engine(name="main", copies=1, members=[_cpu_member(cpu_request=cpu_request, count=count)])],
+        engines=[placed.Engine(name="main", copies=1, members=[_cpu_member(cpu_request=cpu_request, count=count)])],
     )
 
 
-def _gpu_replica() -> v1alpha1.ModelReplica:
+def _gpu_replica() -> placed.ModelReplica:
     """A one-engine replica claiming one 80Gi GPU, as BUILD_CASES' StandaloneEngine does."""
     return _replica(
         name="r",
         namespace="ml-team",
-        cluster_name="cluster-a",
+        priority_class_name=None,
         labels=None,
         model_cache_ref=None,
         serving=None,
         engines=[
-            v1alpha1.Engine(
+            placed.Engine(
                 name="main",
                 copies=1,
                 members=[
-                    v1alpha1.Member(
+                    placed.Member(
                         role="Standalone",
                         nodePoolName="frontier",
                         deviceRequests=[
-                            v1alpha1.DeviceRequest(
+                            placed.DeviceRequest(
                                 name="gpu",
                                 deviceClassName="gpu.nvidia.com",
                                 count=1,
@@ -5639,15 +5786,15 @@ SELECT_BACKEND_CASES = [
     SelectBackendCase(
         name="StandaloneOnStandard",
         reason="A Standalone engine on Standard selects the native backend.",
-        engine=v1alpha1.Engine(
+        engine=placed.Engine(
             name="main",
             copies=1,
             members=[
-                v1alpha1.Member(
+                placed.Member(
                     role="Standalone",
                     nodePoolName="frontier",
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=1,
@@ -5676,15 +5823,15 @@ SELECT_BACKEND_CASES = [
     SelectBackendCase(
         name="StandaloneOnDynamo",
         reason="A Standalone engine on Dynamo selects the native backend.",
-        engine=v1alpha1.Engine(
+        engine=placed.Engine(
             name="main",
             copies=1,
             members=[
-                v1alpha1.Member(
+                placed.Member(
                     role="Standalone",
                     nodePoolName="frontier",
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=1,
@@ -5713,15 +5860,15 @@ SELECT_BACKEND_CASES = [
     SelectBackendCase(
         name="GangOnStandard",
         reason="A Leader/Worker engine on Standard selects the llm-d backend.",
-        engine=v1alpha1.Engine(
+        engine=placed.Engine(
             name="main",
             copies=1,
             members=[
-                v1alpha1.Member(
+                placed.Member(
                     role="Leader",
                     nodePoolName="frontier",
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=8,
@@ -5738,12 +5885,12 @@ SELECT_BACKEND_CASES = [
                         )
                     ),
                 ),
-                v1alpha1.Member(
+                placed.Member(
                     role="Worker",
                     nodePoolName="frontier",
                     worker=v1alpha1.Worker(nodes=1),
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=8,
@@ -5768,15 +5915,15 @@ SELECT_BACKEND_CASES = [
     SelectBackendCase(
         name="GangOnDynamo",
         reason="A Leader/Worker engine on Dynamo selects the Grove backend.",
-        engine=v1alpha1.Engine(
+        engine=placed.Engine(
             name="main",
             copies=1,
             members=[
-                v1alpha1.Member(
+                placed.Member(
                     role="Leader",
                     nodePoolName="frontier",
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=8,
@@ -5793,12 +5940,12 @@ SELECT_BACKEND_CASES = [
                         )
                     ),
                 ),
-                v1alpha1.Member(
+                placed.Member(
                     role="Worker",
                     nodePoolName="frontier",
                     worker=v1alpha1.Worker(nodes=1),
                     deviceRequests=[
-                        v1alpha1.DeviceRequest(
+                        placed.DeviceRequest(
                             name="gpu",
                             deviceClassName="gpu.nvidia.com",
                             count=8,
@@ -5838,20 +5985,20 @@ CACHE_MOUNTS_CASES = [
         replica=_replica(
             name=None,
             namespace="ml-team",
-            cluster_name="c",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -5886,20 +6033,20 @@ CACHE_MOUNTS_CASES = [
         replica=_replica(
             name=None,
             namespace="ml-team",
-            cluster_name="c",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -5949,20 +6096,20 @@ CACHE_ENV_CASES = [
         replica=_replica(
             name=None,
             namespace="ml-team",
-            cluster_name="c",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6003,20 +6150,20 @@ CACHE_ENV_CASES = [
         replica=_replica(
             name=None,
             namespace="ml-team",
-            cluster_name="c",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6067,11 +6214,12 @@ APPLY_CASES = [
         composed={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -6095,14 +6243,17 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-bdee5-01252",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "decode",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-decode-4b27b",
@@ -6126,12 +6277,14 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-bdee5": _claim_template(
+                name="r-decode-standalone-devices-bdee5-01252", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -6162,16 +6315,16 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="prefill",
                     phase="Prefill",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6196,16 +6349,16 @@ APPLY_CASES = [
                         )
                     ],
                 ),
-                v1alpha1.Engine(
+                placed.Engine(
                     name="decode",
                     phase="Decode",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6237,11 +6390,12 @@ APPLY_CASES = [
         want={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -6268,14 +6422,17 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-bdee5-01252",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "decode",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-decode-4b27b",
@@ -6302,7 +6459,9 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-bdee5": _claim_template(
+                name="r-decode-standalone-devices-bdee5-01252", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -6333,11 +6492,12 @@ APPLY_CASES = [
         composed={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -6361,14 +6521,17 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-bdee5-01252",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "decode",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-decode-4b27b",
@@ -6392,12 +6555,14 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-bdee5": _claim_template(
+                name="r-decode-standalone-devices-bdee5-01252", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -6435,16 +6600,16 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="prefill",
                     phase="Prefill",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6469,16 +6634,16 @@ APPLY_CASES = [
                         )
                     ],
                 ),
-                v1alpha1.Engine(
+                placed.Engine(
                     name="decode",
                     phase="Decode",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6510,11 +6675,12 @@ APPLY_CASES = [
         want={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -6541,14 +6707,17 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-bdee5-01252",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "decode",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-decode-4b27b",
@@ -6575,7 +6744,9 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-bdee5": _claim_template(
+                name="r-decode-standalone-devices-bdee5-01252", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -6669,11 +6840,12 @@ APPLY_CASES = [
         composed={
             "workload-native-alpha": _deployment(
                 name="r-alpha-b36ce",
-                claim_template_name="r-alpha-standalone-devices-9ec1c",
+                claim_template_name="r-alpha-standalone-devices-bdee5-125a2",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "alpha",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-alpha-b36ce",
@@ -6697,14 +6869,17 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-alpha-standalone": _claim_template(name="r-alpha-standalone-devices-9ec1c", count=1),
+            "resource-claim-alpha-standalone-bdee5": _claim_template(
+                name="r-alpha-standalone-devices-bdee5-125a2", count=1
+            ),
             "workload-native-beta": _deployment(
                 name="r-beta-52d85",
-                claim_template_name="r-beta-standalone-devices-9d8b1",
+                claim_template_name="r-beta-standalone-devices-bdee5-e6bf9",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "beta",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-beta-52d85",
@@ -6728,12 +6903,14 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-beta-standalone": _claim_template(name="r-beta-standalone-devices-9d8b1", count=1),
+            "resource-claim-beta-standalone-bdee5": _claim_template(
+                name="r-beta-standalone-devices-bdee5-e6bf9", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -6764,16 +6941,16 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="alpha",
                     phase="Decode",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6798,16 +6975,16 @@ APPLY_CASES = [
                         )
                     ],
                 ),
-                v1alpha1.Engine(
+                placed.Engine(
                     name="beta",
                     phase="Prefill",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -6839,11 +7016,12 @@ APPLY_CASES = [
         want={
             "workload-native-alpha": _deployment(
                 name="r-alpha-b36ce",
-                claim_template_name="r-alpha-standalone-devices-9ec1c",
+                claim_template_name="r-alpha-standalone-devices-bdee5-125a2",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "alpha",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-alpha-b36ce",
@@ -6870,14 +7048,17 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-alpha-standalone": _claim_template(name="r-alpha-standalone-devices-9ec1c", count=1),
+            "resource-claim-alpha-standalone-bdee5": _claim_template(
+                name="r-alpha-standalone-devices-bdee5-125a2", count=1
+            ),
             "workload-native-beta": _deployment(
                 name="r-beta-52d85",
-                claim_template_name="r-beta-standalone-devices-9d8b1",
+                claim_template_name="r-beta-standalone-devices-bdee5-e6bf9",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "beta",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-beta-52d85",
@@ -6904,7 +7085,9 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-beta-standalone": _claim_template(name="r-beta-standalone-devices-9d8b1", count=1),
+            "resource-claim-beta-standalone-bdee5": _claim_template(
+                name="r-beta-standalone-devices-bdee5-e6bf9", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -6937,11 +7120,12 @@ APPLY_CASES = [
         composed={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -6965,18 +7149,23 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "scaling-group-decode": _scaling_group(pcs_name="r-decode-4b27b"),
             "workload-grove-decode": _pod_clique_set(
                 name="r-decode-4b27b",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "decode",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -7013,10 +7202,11 @@ APPLY_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-decode-leader-devices-d2e70",
+                                        "resourceClaimTemplateName": "r-decode-leader-devices-75a31-951ee",
                                     }
                                 ],
                                 "tolerations": [
@@ -7043,8 +7233,10 @@ APPLY_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "decode",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -7073,10 +7265,11 @@ APPLY_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-decode-worker-devices-08d44",
+                                        "resourceClaimTemplateName": "r-decode-worker-devices-75a31-3306d",
                                     }
                                 ],
                                 "tolerations": [
@@ -7101,13 +7294,13 @@ APPLY_CASES = [
                     },
                 ],
             ),
-            "resource-claim-decode-leader": _claim_template(name="r-decode-leader-devices-d2e70", count=8),
-            "resource-claim-decode-worker": _claim_template(name="r-decode-worker-devices-08d44", count=8),
+            "resource-claim-decode-leader-75a31": _claim_template(name="r-decode-leader-devices-75a31-951ee", count=8),
+            "resource-claim-decode-worker-75a31": _claim_template(name="r-decode-worker-devices-75a31-3306d", count=8),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -7138,16 +7331,16 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="prefill",
                     phase="Prefill",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -7172,16 +7365,16 @@ APPLY_CASES = [
                         )
                     ],
                 ),
-                v1alpha1.Engine(
+                placed.Engine(
                     name="decode",
                     phase="Decode",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -7208,12 +7401,12 @@ APPLY_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -7249,11 +7442,12 @@ APPLY_CASES = [
         want={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-bdee5-f448c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "prefill",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-prefill-d90b0",
@@ -7280,18 +7474,23 @@ APPLY_CASES = [
                     {"name": "dshm", "emptyDir": {"medium": "Memory"}},
                 ],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-bdee5": _claim_template(
+                name="r-prefill-standalone-devices-bdee5-f448c", count=1
+            ),
             "scaling-group-decode": _scaling_group(pcs_name="r-decode-4b27b"),
             "workload-grove-decode": _pod_clique_set(
                 name="r-decode-4b27b",
+                priority_class="modelplane",
                 cliques=[
                     {
                         "name": "leader",
                         "labels": {
                             "modelplane.ai/engine": "decode",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                             "llm-d.ai/role": "decode",
                         },
@@ -7331,10 +7530,11 @@ APPLY_CASES = [
                                 ],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-decode-leader-devices-d2e70",
+                                        "resourceClaimTemplateName": "r-decode-leader-devices-75a31-951ee",
                                     }
                                 ],
                                 "tolerations": [
@@ -7361,8 +7561,10 @@ APPLY_CASES = [
                         "name": "worker",
                         "labels": {
                             "modelplane.ai/engine": "decode",
+                            "modelplane.ai/placement": "r",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -7391,10 +7593,11 @@ APPLY_CASES = [
                                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "priorityClassName": "modelplane",
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-decode-worker-devices-08d44",
+                                        "resourceClaimTemplateName": "r-decode-worker-devices-75a31-3306d",
                                     }
                                 ],
                                 "tolerations": [
@@ -7419,8 +7622,8 @@ APPLY_CASES = [
                     },
                 ],
             ),
-            "resource-claim-decode-leader": _claim_template(name="r-decode-leader-devices-d2e70", count=8),
-            "resource-claim-decode-worker": _claim_template(name="r-decode-worker-devices-08d44", count=8),
+            "resource-claim-decode-leader-75a31": _claim_template(name="r-decode-leader-devices-75a31-951ee", count=8),
+            "resource-claim-decode-worker-75a31": _claim_template(name="r-decode-worker-devices-75a31-3306d", count=8),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -7463,11 +7666,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7491,25 +7695,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -7541,11 +7747,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7569,7 +7776,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -7619,11 +7828,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7647,25 +7857,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -7697,11 +7909,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7725,7 +7938,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -7775,11 +7990,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7803,25 +8019,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -7853,11 +8071,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7881,7 +8100,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -7934,11 +8155,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -7962,12 +8184,14 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -8003,15 +8227,15 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -8043,11 +8267,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8071,7 +8296,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -8147,11 +8374,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8175,12 +8403,14 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=v1alpha1.Serving(
@@ -8201,15 +8431,15 @@ APPLY_CASES = [
                 ),
             ),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -8241,11 +8471,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8269,7 +8500,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -8319,13 +8552,14 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/deployment": "qwen3-8b",
                         "modelplane.ai/replica": "2",
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8349,25 +8583,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels={"modelplane.ai/deployment": "qwen3-8b", "modelplane.ai/replica-index": "2"},
             model_cache_ref=None,
             serving=v1alpha1.Serving(mode="Unified"),
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -8399,13 +8635,14 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/deployment": "qwen3-8b",
                         "modelplane.ai/replica": "2",
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8429,7 +8666,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -8486,11 +8725,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=2,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8514,25 +8754,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=2,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -8564,11 +8806,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-bdee5-b9a20",
                 replicas=2,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "r",
                         "modelplane.ai/workload": "r-main-bb4e3",
@@ -8592,7 +8835,9 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="r-main-standalone-devices-bdee5-b9a20", count=1
+            ),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -8649,8 +8894,8 @@ APPLY_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -8703,26 +8948,26 @@ APPLY_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
         },
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -8749,12 +8994,12 @@ APPLY_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -8791,8 +9036,8 @@ APPLY_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-75a31-5345b",
+                worker_claim_template_name="r-main-worker-devices-75a31-bcdb5",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -8845,8 +9090,8 @@ APPLY_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-75a31": _claim_template(name="r-main-leader-devices-75a31-5345b", count=8),
+            "resource-claim-main-worker-75a31": _claim_template(name="r-main-worker-devices-75a31-bcdb5", count=8),
             "inference-pool": _inference_pool(name="r-pool", serving="r", picker="r-epp"),
             "model-route": _route(name="r", path="/ml-team/r/", pool="r-pool"),
             "epp-serviceaccount": _epp_service_account(name="r-epp"),
@@ -8903,11 +9148,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="qwen2.5-7b-abcde-main-e910a",
-                claim_template_name="qwen2.5-7b-abcde-main-standalone-devices-771a9",
+                claim_template_name="qwen2.5-7b-abcde-main-standalone-devices-bdee5-f211c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "qwen2.5-7b-abcde",
                         "modelplane.ai/workload": "qwen2.5-7b-abcde-main-e910a",
@@ -8931,27 +9177,27 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="qwen2.5-7b-abcde-main-standalone-devices-771a9", count=1
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="qwen2.5-7b-abcde-main-standalone-devices-bdee5-f211c", count=1
             ),
         },
         replica=_replica(
             name="qwen2.5-7b-abcde",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -8983,11 +9229,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="qwen2.5-7b-abcde-main-e910a",
-                claim_template_name="qwen2.5-7b-abcde-main-standalone-devices-771a9",
+                claim_template_name="qwen2.5-7b-abcde-main-standalone-devices-bdee5-f211c",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "qwen2.5-7b-abcde",
                         "modelplane.ai/workload": "qwen2.5-7b-abcde-main-e910a",
@@ -9011,8 +9258,8 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="qwen2.5-7b-abcde-main-standalone-devices-771a9", count=1
+            "resource-claim-main-standalone-bdee5": _claim_template(
+                name="qwen2.5-7b-abcde-main-standalone-devices-bdee5-f211c", count=1
             ),
             "inference-pool": _inference_pool(
                 name="qwen2.5-7b-abcde-pool", serving="qwen2.5-7b-abcde", picker="epp-qwen2-5-7b-abcde-epp-da596"
@@ -9074,11 +9321,12 @@ APPLY_CASES = [
         composed={
             "workload-native-main": _deployment(
                 name="a" * 57 + "-88380",
-                claim_template_name="a" * 57 + "-05ced",
+                claim_template_name="a" * 57 + "-deaa2",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "a" * 57 + "-abcde",
                         "modelplane.ai/workload": "a" * 57 + "-88380",
@@ -9102,25 +9350,25 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="a" * 57 + "-05ced", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(name="a" * 57 + "-deaa2", count=1),
         },
         replica=_replica(
             name="a" * 57 + "-abcde",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -9152,11 +9400,12 @@ APPLY_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="a" * 57 + "-88380",
-                claim_template_name="a" * 57 + "-05ced",
+                claim_template_name="a" * 57 + "-deaa2",
                 replicas=1,
                 pod_metadata={
                     "labels": {
                         "modelplane.ai/engine": "main",
+                        "modelplane.ai/placement": "r",
                         "modelplane.ai/role": "Standalone",
                         "modelplane.ai/serving": "a" * 57 + "-abcde",
                         "modelplane.ai/workload": "a" * 57 + "-88380",
@@ -9180,7 +9429,7 @@ APPLY_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="a" * 57 + "-05ced", count=1),
+            "resource-claim-main-standalone-bdee5": _claim_template(name="a" * 57 + "-deaa2", count=1),
             "inference-pool": _inference_pool(
                 name="a" * 57 + "-abcde-pool", serving="a" * 57 + "-abcde", picker="epp-" + "a" * 53 + "-2dd65"
             ),
@@ -9299,20 +9548,20 @@ REMOTE_NAMESPACE_CASES = [
         replica=_replica(
             name="r",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -9350,20 +9599,20 @@ REMOTE_NAMESPACE_CASES = [
         replica=_replica(
             name="r",
             namespace="a" * 63,
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Standalone",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=1,
@@ -9412,20 +9661,20 @@ LWS_NAME_CASES = [
         replica=_replica(
             name="a" * 38,
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=64,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9442,12 +9691,12 @@ LWS_NAME_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9479,20 +9728,20 @@ LWS_NAME_CASES = [
         replica=_replica(
             name="a" * 39,
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9509,12 +9758,12 @@ LWS_NAME_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9555,20 +9804,20 @@ GROVE_PCS_NAME_CASES = [
         replica=_replica(
             name="qwen2.5",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9585,12 +9834,12 @@ GROVE_PCS_NAME_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9620,20 +9869,20 @@ GROVE_PCS_NAME_CASES = [
         replica=_replica(
             name="a" * 17 + ".b",
             namespace="ml-team",
-            cluster_name="cluster-a",
+            priority_class_name=None,
             labels=None,
             model_cache_ref=None,
             serving=None,
             engines=[
-                v1alpha1.Engine(
+                placed.Engine(
                     name="main",
                     copies=1,
                     members=[
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Leader",
                             nodePoolName="frontier",
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9650,12 +9899,12 @@ GROVE_PCS_NAME_CASES = [
                                 )
                             ),
                         ),
-                        v1alpha1.Member(
+                        placed.Member(
                             role="Worker",
                             nodePoolName="frontier",
                             worker=v1alpha1.Worker(nodes=1),
                             deviceRequests=[
-                                v1alpha1.DeviceRequest(
+                                placed.DeviceRequest(
                                     name="gpu",
                                     deviceClassName="gpu.nvidia.com",
                                     count=8,
@@ -9764,9 +10013,9 @@ def test_dns_1035_label(case: Dns1035LabelCase) -> None:
     assert base.dns_1035_label(case.candidate, case.prefix, case.max_length) == case.want, case.reason
 
 
-def _telemetry_member() -> v1alpha1.Member:
+def _telemetry_member() -> placed.Member:
     """The one member of the engine whose pods' labels a telemetry case checks."""
-    return v1alpha1.Member(
+    return placed.Member(
         nodePoolName="pool",
         template=v1alpha1.Template(
             spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm/vllm-openai:latest")])
@@ -9774,12 +10023,12 @@ def _telemetry_member() -> v1alpha1.Member:
     )
 
 
-def _telemetry_replica(*, engine: v1alpha1.Engine) -> v1alpha1.ModelReplica:
+def _telemetry_replica(*, engine: placed.Engine) -> placed.ModelReplica:
     """Replica 0 of deployment chat, running engine."""
     return _replica(
         name="chat-0",
         namespace="ml-team",
-        cluster_name="cluster-a",
+        priority_class_name=None,
         labels={"modelplane.ai/deployment": "chat", "modelplane.ai/replica-index": "0"},
         model_cache_ref=None,
         serving=None,
@@ -9791,8 +10040,8 @@ TELEMETRY_LABELS_CASES = [
     TelemetryLabelsCase(
         name="Unified",
         reason="An engine with no phase serves a request alone, so its pods carry no phase label.",
-        replica=_telemetry_replica(engine=v1alpha1.Engine(name="main", members=[_telemetry_member()])),
-        engine=v1alpha1.Engine(name="main", members=[_telemetry_member()]),
+        replica=_telemetry_replica(engine=placed.Engine(name="main", members=[_telemetry_member()])),
+        engine=placed.Engine(name="main", members=[_telemetry_member()]),
         member=_telemetry_member(),
         want={
             "modelplane.ai/deployment": "chat",
@@ -9804,8 +10053,8 @@ TELEMETRY_LABELS_CASES = [
     TelemetryLabelsCase(
         name="Prefill",
         reason="A prefill engine's pods carry its phase, so a query can tell its count of a request from the decode engine's.",
-        replica=_telemetry_replica(engine=v1alpha1.Engine(name="main", phase="Prefill", members=[_telemetry_member()])),
-        engine=v1alpha1.Engine(name="main", phase="Prefill", members=[_telemetry_member()]),
+        replica=_telemetry_replica(engine=placed.Engine(name="main", phase="Prefill", members=[_telemetry_member()])),
+        engine=placed.Engine(name="main", phase="Prefill", members=[_telemetry_member()]),
         member=_telemetry_member(),
         want={
             "modelplane.ai/deployment": "chat",
@@ -9818,8 +10067,8 @@ TELEMETRY_LABELS_CASES = [
     TelemetryLabelsCase(
         name="Decode",
         reason="A decode engine's pods carry its phase.",
-        replica=_telemetry_replica(engine=v1alpha1.Engine(name="main", phase="Decode", members=[_telemetry_member()])),
-        engine=v1alpha1.Engine(name="main", phase="Decode", members=[_telemetry_member()]),
+        replica=_telemetry_replica(engine=placed.Engine(name="main", phase="Decode", members=[_telemetry_member()])),
+        engine=placed.Engine(name="main", phase="Decode", members=[_telemetry_member()]),
         member=_telemetry_member(),
         want={
             "modelplane.ai/deployment": "chat",
@@ -9861,13 +10110,13 @@ def _observed(*, status: dict | None, ready: bool) -> fnv1.Resource:
     return fnv1.Resource(resource=resource.dict_to_struct(obj))
 
 
-def _main_engine() -> v1alpha1.Engine:
+def _main_engine() -> placed.Engine:
     """An engine named main, whose workload and scaling group keys the observed resources use."""
-    return v1alpha1.Engine(
+    return placed.Engine(
         name="main",
         copies=2,
         members=[
-            v1alpha1.Member(
+            placed.Member(
                 role="Standalone",
                 nodePoolName="frontier",
                 template=v1alpha1.Template(
@@ -9931,3 +10180,211 @@ READY_COPIES_CASES = [
 def test_ready_copies(case: ReadyCopiesCase) -> None:
     """A backend counts an engine's ready copies from its observed workload."""
     assert case.backend.ready_copies(_main_engine(), case.observed) == case.want, case.reason
+
+
+# The pod spec every backend gives each pod of a member, whichever workload it
+# composes. The member and engine are the replica's own, written out where
+# place_pod takes them.
+PLACE_POD_CASES = [
+    PlacePodCase(
+        name="NoPriorityClass",
+        reason=(
+            "A pod of a replica without a priority class is pinned to its pool, claims its devices and names the "
+            "PriorityClass valued 0 the serving stack composes."
+        ),
+        replica=_replica(
+            name="r",
+            namespace="ml-team",
+            priority_class_name=None,
+            labels=None,
+            model_cache_ref=None,
+            serving=None,
+            engines=[
+                placed.Engine(
+                    name="main",
+                    members=[
+                        placed.Member(
+                            role="Standalone",
+                            nodePoolName="frontier",
+                            deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+                            ),
+                        )
+                    ],
+                )
+            ],
+        ),
+        engine=placed.Engine(
+            name="main",
+            members=[
+                placed.Member(
+                    role="Standalone",
+                    nodePoolName="frontier",
+                    deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+                    template=v1alpha1.Template(
+                        spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+                    ),
+                )
+            ],
+        ),
+        member=placed.Member(
+            role="Standalone",
+            nodePoolName="frontier",
+            deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+            template=v1alpha1.Template(
+                spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+            ),
+        ),
+        want={
+            "nodeSelector": {"modelplane.ai/pool": "frontier"},
+            "priorityClassName": "modelplane",
+            "resourceClaims": [
+                {"name": "devices", "resourceClaimTemplateName": "r-main-standalone-devices-7f58c-79e87"}
+            ],
+            "tolerations": [
+                {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                {"key": "modelplane.ai/cpu", "operator": "Exists", "effect": "NoSchedule"},
+            ],
+        },
+    ),
+    PlacePodCase(
+        name="PriorityClass",
+        reason="A pod of a replica with a priority class names the PriorityClass the serving stack composes for it.",
+        replica=placed.ModelReplica(
+            metadata=metav1.ObjectMeta(name="r", namespace="ml-team"),
+            spec=placed.Spec(
+                priorityClassName="production",
+                engines=[
+                    placed.Engine(
+                        name="main",
+                        members=[
+                            placed.Member(
+                                role="Standalone",
+                                nodePoolName="frontier",
+                                deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+                                template=v1alpha1.Template(
+                                    spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+                                ),
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ),
+        engine=placed.Engine(
+            name="main",
+            members=[
+                placed.Member(
+                    role="Standalone",
+                    nodePoolName="frontier",
+                    deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+                    template=v1alpha1.Template(
+                        spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+                    ),
+                )
+            ],
+        ),
+        member=placed.Member(
+            role="Standalone",
+            nodePoolName="frontier",
+            deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com")],
+            template=v1alpha1.Template(
+                spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+            ),
+        ),
+        want={
+            "nodeSelector": {"modelplane.ai/pool": "frontier"},
+            "priorityClassName": "modelplane-production",
+            "resourceClaims": [
+                {"name": "devices", "resourceClaimTemplateName": "r-main-standalone-devices-7f58c-79e87"}
+            ],
+            "tolerations": [
+                {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                {"key": "modelplane.ai/cpu", "operator": "Exists", "effect": "NoSchedule"},
+            ],
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("case", PLACE_POD_CASES, ids=lambda case: case.name)
+def test_place_pod(case: PlacePodCase) -> None:
+    """A member's pod is constrained to the placement the scheduler chose."""
+    got: dict = {}
+    base.place_pod(got, case.replica, case.engine, case.member)
+    assert got == case.want, case.reason
+
+
+def _claim_replica(*, count: int, memory: str) -> placed.ModelReplica:
+    """A replica named r whose one member claims count GPUs of at least memory."""
+    return _replica(
+        name="r",
+        namespace="ml-team",
+        priority_class_name=None,
+        labels=None,
+        model_cache_ref=None,
+        serving=None,
+        engines=[
+            placed.Engine(
+                name="main",
+                members=[
+                    placed.Member(
+                        role="Standalone",
+                        nodePoolName="frontier",
+                        deviceRequests=[
+                            placed.DeviceRequest(
+                                name="gpu",
+                                deviceClassName="gpu.nvidia.com",
+                                count=count,
+                                selectors=[
+                                    v1alpha1.Selector(
+                                        cel=f'device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("{memory}")) >= 0'
+                                    )
+                                ],
+                            )
+                        ],
+                        template=v1alpha1.Template(
+                            spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm")])
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+
+
+# A ResourceClaimTemplate's spec is immutable, so a member whose device
+# requests change must get a template under a new name, and a new key so the
+# old template is deleted.
+CLAIM_TEMPLATE_CASES = [
+    ClaimTemplateCase(
+        name="OneGpu",
+        reason="A member claiming one 80Gi GPU.",
+        replica=_claim_replica(count=1, memory="80Gi"),
+        want=("resource-claim-main-standalone-bdee5", "r-main-standalone-devices-bdee5-b9a20"),
+    ),
+    ClaimTemplateCase(
+        name="CountChanged",
+        reason="The same member claiming two GPUs gets another key and name.",
+        replica=_claim_replica(count=2, memory="80Gi"),
+        want=("resource-claim-main-standalone-73d16", "r-main-standalone-devices-73d16-5fc7a"),
+    ),
+    ClaimTemplateCase(
+        name="SelectorChanged",
+        reason="The same member selecting GPUs of another size gets another key and name.",
+        replica=_claim_replica(count=1, memory="141Gi"),
+        want=("resource-claim-main-standalone-4239f", "r-main-standalone-devices-4239f-f7b42"),
+    ),
+]
+
+
+@pytest.mark.parametrize("case", CLAIM_TEMPLATE_CASES, ids=lambda case: case.name)
+def test_claim_template(case: ClaimTemplateCase) -> None:
+    """A member's claim template is keyed and named for its spec."""
+    engine = case.replica.spec.engines[0]
+    member = engine.members[0]
+    got = (base.claim_key(engine, member), base.claim_template_name(case.replica, engine, member))
+    assert got == case.want, case.reason

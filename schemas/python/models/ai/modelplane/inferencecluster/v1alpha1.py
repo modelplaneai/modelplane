@@ -483,6 +483,10 @@ class SchedulablePool(BaseModel):
     """
     The nodes this pool has now, ready or not, as the cluster agent observes them. Absent until the agent reports on the pool, and while it can't observe it.
     """
+    scaleUpBlocked: bool | None = None
+    """
+    True while the cluster agent reports that the cluster autoscaler can't add nodes to this pool for a pod that needs one, as when the cloud is out of the pool's instance type. A FleetScheduler then counts only the nodes the pool has, not the nodes it could grow to. Absent while the agent reports no such block.
+    """
 
 
 class Status(BaseModel):

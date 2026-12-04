@@ -1,0 +1,20 @@
+# A ModelPriorityClass says how important the replicas of the deployments that
+# name it are. When the fleet has more work than GPUs, Modelplane places more
+# important replicas first and stops less important ones to make room for them.
+# A higher value is more important, and a deployment that names no class has
+# priority 0.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelPriorityClass
+metadata:
+  name: production
+spec:
+  value: 1000
+  description: Customer-facing models.
+---
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelPriorityClass
+metadata:
+  name: dev
+spec:
+  value: 100
+  description: Experiments and evaluations.

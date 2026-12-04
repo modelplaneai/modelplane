@@ -61,13 +61,13 @@ kubectl get modelreplica -n ml-team
 ```
 
 ```shell{nocopy=true}
-NAME              CLUSTER       SERVING   SYNCED   READY   COMPOSITION                   AGE
-qwen-demo-7323a   eks-us-east   True      True     True    modelreplicas.modelplane.ai   12m
+NAME              CLUSTER       CLASS   SCHEDULED   SERVING   SYNCED   READY   COMPOSITION                   AGE
+qwen-demo-ce036   eks-us-east           Scheduled   True      True     True    modelreplicas.modelplane.ai   12m
 ```
 
-The ML team never named a cluster. The scheduler matched the deployment's GPU
-requirement against the `InferenceClass` the platform team published and made
-the placement. 
+The ML team never named a cluster. The `FleetScheduler` matched the deployment's
+GPU requirement against the `InferenceClass` the platform team published and
+made the placement.
 
 ## Expose the model
 

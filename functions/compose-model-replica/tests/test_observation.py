@@ -25,7 +25,7 @@ import pydantic
 import pytest
 from crossplane.function import resource
 from crossplane.function.proto.v1 import run_function_pb2 as fnv1
-from function import observation
+from function import observation, placed
 from models.ai.modelplane.agent.replicaobservation import v1alpha1 as rov1alpha1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
@@ -37,7 +37,7 @@ class ComposeCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     provider_config: str
     want: dict | None
 
@@ -48,18 +48,18 @@ class PodsScheduledCase:
 
     name: str
     reason: str
-    replica: v1alpha1.ModelReplica
+    replica: placed.ModelReplica
     status: rov1alpha1.Status | None
     want: resource.Condition
 
 
-def _member(*, role: Literal["Standalone", "Leader", "Worker"], worker_nodes: int | None) -> v1alpha1.Member:
+def _member(*, role: Literal["Standalone", "Leader", "Worker"], worker_nodes: int | None) -> placed.Member:
     """A member of role pinned to pool frontier, claiming one GPU, with a Worker's node span unless it's None."""
-    return v1alpha1.Member(
+    return placed.Member(
         role=role,
         worker=v1alpha1.Worker(nodes=worker_nodes) if worker_nodes is not None else None,
         nodePoolName="frontier",
-        deviceRequests=[v1alpha1.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com", count=1)],
+        deviceRequests=[placed.DeviceRequest(name="gpu", deviceClassName="gpu.nvidia.com", count=1)],
         template=v1alpha1.Template(
             spec=v1alpha1.Spec(containers=[v1alpha1.Container(name="engine", image="vllm/vllm-openai:latest")]),
         ),
@@ -67,14 +67,13 @@ def _member(*, role: Literal["Standalone", "Leader", "Worker"], worker_nodes: in
 
 
 def _replica(
-    *, labels: dict[str, str], members: list[v1alpha1.Member], conditions: list[v1alpha1.Condition] | None
-) -> v1alpha1.ModelReplica:
+    *, labels: dict[str, str], members: list[placed.Member], conditions: list[v1alpha1.Condition] | None
+) -> placed.ModelReplica:
     """The ModelReplica test-replica in ml-team, whose one engine, main, has members, with conditions unless they're None."""
-    return v1alpha1.ModelReplica(
+    return placed.ModelReplica(
         metadata=metav1.ObjectMeta(name="test-replica", namespace="ml-team", labels=labels),
-        spec=v1alpha1.SpecModel1(
-            clusterName="cluster-a",
-            engines=[v1alpha1.Engine(name="main", copies=1, members=members)],
+        spec=placed.Spec(
+            engines=[placed.Engine(name="main", copies=1, members=members)],
         ),
         status=v1alpha1.Status(conditions=conditions) if conditions is not None else None,
     )
@@ -98,6 +97,7 @@ def _observed(*, status: dict) -> fnv1.Resource:
                                 "podSelector": {
                                     "matchLabels": {
                                         "modelplane.ai/deployment": "my-deployment",
+                                        "modelplane.ai/placement": "test-replica",
                                         "modelplane.ai/replica": "0",
                                     },
                                     "matchExpressions": [{"key": "modelplane.ai/engine", "operator": "Exists"}],
@@ -162,6 +162,7 @@ STATUS_CASES = [
                                     "podSelector": {
                                         "matchLabels": {
                                             "modelplane.ai/deployment": "my-deployment",
+                                            "modelplane.ai/placement": "test-replica",
                                             "modelplane.ai/replica": "0",
                                         },
                                         "matchExpressions": [{"key": "modelplane.ai/engine", "operator": "Exists"}],
@@ -294,7 +295,7 @@ COMPOSE_CASES = [
     ),
     ComposeCase(
         name="Labelled",
-        reason="A replica of a deployment observes its engine pods by the deployment and replica index they carry.",
+        reason="A replica of a deployment observes its engine pods by the deployment, replica index and placement they carry.",
         replica=_replica(
             labels={"modelplane.ai/deployment": "my-deployment", "modelplane.ai/replica-index": "2"},
             members=[_member(role="Standalone", worker_nodes=None)],
@@ -316,6 +317,7 @@ COMPOSE_CASES = [
                             "podSelector": {
                                 "matchLabels": {
                                     "modelplane.ai/deployment": "my-deployment",
+                                    "modelplane.ai/placement": "test-replica",
                                     "modelplane.ai/replica": "2",
                                 },
                                 "matchExpressions": [{"key": "modelplane.ai/engine", "operator": "Exists"}],
@@ -635,7 +637,10 @@ POOLS_CASES = [
     ),
     PoolsCase(
         name="Pools",
-        reason="A replica is on the pools the agent reports, with the latest time it first saw the replica's claims allocated on each.",
+        reason=(
+            "A replica is on the pools the agent reports, with the latest time it first saw the replica's claims "
+            "allocated on each, and the nodes its devices are on where the agent reports them."
+        ),
         status=rov1alpha1.Status(
             observedGeneration=1,
             conditions=[
@@ -675,6 +680,7 @@ POOLS_CASES = [
                 rov1alpha1.Pool(
                     name="decode",
                     lastAllocationTime=datetime.datetime(2026, 10, 20, 10, 2, 13, 482915, tzinfo=datetime.UTC),
+                    nodes=[rov1alpha1.Node(name="ip-10-0-54-161.ec2.internal", devices={"gpu.nvidia.com": 1})],
                 ),
                 rov1alpha1.Pool(
                     name="prefill",
@@ -686,6 +692,7 @@ POOLS_CASES = [
             v1alpha1.Pool(
                 name="decode",
                 lastAllocationTime=datetime.datetime(2026, 10, 20, 10, 2, 13, 482915, tzinfo=datetime.UTC),
+                nodes=[v1alpha1.Node(name="ip-10-0-54-161.ec2.internal", devices={"gpu.nvidia.com": 1})],
             ),
             v1alpha1.Pool(
                 name="prefill", lastAllocationTime=datetime.datetime(2026, 10, 20, 10, 2, 14, 1, tzinfo=datetime.UTC)

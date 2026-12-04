@@ -20,6 +20,7 @@ mp-ml-team-51733, the namespace mirroring the replica's.
 
 import asyncio
 import dataclasses
+import datetime
 import json
 
 import pytest
@@ -30,6 +31,7 @@ from google.protobuf import duration_pb2 as durationpb
 from google.protobuf import json_format, message
 from google.protobuf import struct_pb2 as structpb
 from models.ai.modelplane.modelreplica import v1alpha1
+from models.ai.modelplane.modelreplicabinding import v1alpha1 as mrbv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
 
@@ -43,23 +45,101 @@ class Case:
     want: fnv1.RunFunctionResponse
 
 
+@dataclasses.dataclass
+class ScheduledCase:
+    """A test case for fn.scheduled."""
+
+    name: str
+    reason: str
+    binding: mrbv1alpha1.ModelReplicaBinding | None
+    want: resource.Condition
+
+
+def _binding(*, engines: list[str], holds: list[dict] | None, drain: dict | None) -> fnv1.Resource:
+    """The required ModelReplicaBinding test-replica, placing the named engines on cluster-a at 10:04:12.
+
+    Each engine has one Standalone member on the pool frontier, claiming a
+    GPU through the DeviceClass gpu.nvidia.com. holds and drain are its
+    placement's, if it has them.
+    """
+    placement: dict = {
+        "clusterName": "cluster-a",
+        "scheduledTime": "2026-12-02T10:04:12Z",
+        "engines": [
+            {
+                "name": engine,
+                "members": [
+                    {
+                        "role": "Standalone",
+                        "nodePoolName": "frontier",
+                        "deviceRequests": [{"name": "gpu", "deviceClassName": "gpu.nvidia.com"}],
+                    }
+                ],
+            }
+            for engine in engines
+        ],
+    }
+    if holds is not None:
+        placement["holds"] = holds
+    if drain is not None:
+        placement["drain"] = drain
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "modelplane.ai/v1alpha1",
+                "kind": "ModelReplicaBinding",
+                "metadata": {"name": "test-replica", "namespace": "ml-team"},
+                "spec": {"placement": placement},
+            }
+        )
+    )
+
+
+def _waiting_binding(*, reason: str) -> fnv1.Resource:
+    """The required ModelReplicaBinding test-replica, which says the replica waits for reason."""
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "modelplane.ai/v1alpha1",
+                "kind": "ModelReplicaBinding",
+                "metadata": {"name": "test-replica", "namespace": "ml-team"},
+                "spec": {"waiting": {"reason": reason}},
+            }
+        )
+    )
+
+
+def _binding_selector() -> fnv1.ResourceSelector:
+    """The requirement for the binding named for the replica, in the replica's namespace."""
+    return fnv1.ResourceSelector(
+        api_version="modelplane.ai/v1alpha1", kind="ModelReplicaBinding", match_name="test-replica", namespace="ml-team"
+    )
+
+
+def _desired_replica(*, pools: list[dict] | None, ready: fnv1.Ready) -> fnv1.Resource:
+    """The desired ModelReplica, placed on cluster-a at 10:04:12, with pools in its status if it has any."""
+    status: dict = {
+        "clusterName": "cluster-a",
+        "scheduledTime": "2026-12-02T10:04:12Z",
+        "remoteName": "test-replica-7206d",
+    }
+    if pools is not None:
+        status["pools"] = pools
+    return fnv1.Resource(resource=resource.dict_to_struct({"status": status}), ready=ready)
+
+
 def _model_replica(*, copies: int) -> fnv1.Resource:
     """The ModelReplica XR test-replica in ml-team, replica 0 of my-deployment, with one Standalone engine.
 
-    The device request's CEL selector is as compose-model-deployment stamps it.
+    The device request's CEL selector is as compose-model-deployment copies it from the deployment.
     """
     xr = v1alpha1.ModelReplica(
         metadata=metav1.ObjectMeta(
             name="test-replica",
             namespace="ml-team",
-            labels={
-                "modelplane.ai/deployment": "my-deployment",
-                "modelplane.ai/cluster": "cluster-a",
-                "modelplane.ai/replica-index": "0",
-            },
+            labels={"modelplane.ai/deployment": "my-deployment", "modelplane.ai/replica-index": "0"},
         ),
         spec=v1alpha1.SpecModel1(
-            clusterName="cluster-a",
             engines=[
                 v1alpha1.Engine(
                     name="main",
@@ -67,19 +147,19 @@ def _model_replica(*, copies: int) -> fnv1.Resource:
                     members=[
                         v1alpha1.Member(
                             role="Standalone",
-                            nodePoolName="frontier",
-                            deviceRequests=[
-                                v1alpha1.DeviceRequest(
-                                    name="gpu",
-                                    deviceClassName="gpu.nvidia.com",
-                                    count=1,
-                                    selectors=[
-                                        v1alpha1.Selector(
-                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
-                                        )
-                                    ],
-                                ),
-                            ],
+                            nodeSelector=v1alpha1.NodeSelector(
+                                devices=[
+                                    v1alpha1.Device(
+                                        name="gpu",
+                                        count=1,
+                                        selectors=[
+                                            v1alpha1.Selector(
+                                                cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                                            )
+                                        ],
+                                    ),
+                                ]
+                            ),
                             template=v1alpha1.Template(
                                 spec=v1alpha1.Spec(
                                     containers=[
@@ -106,88 +186,44 @@ def _prefill_decode_replica(*, serving: v1alpha1.Serving) -> fnv1.Resource:
     Each engine's pod runs only its engine container, so the decode pod has no
     sidecar.
     """
+    member = v1alpha1.Member(
+        role="Standalone",
+        nodeSelector=v1alpha1.NodeSelector(
+            devices=[
+                v1alpha1.Device(
+                    name="gpu",
+                    count=1,
+                    selectors=[
+                        v1alpha1.Selector(
+                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                        )
+                    ],
+                ),
+            ]
+        ),
+        template=v1alpha1.Template(
+            spec=v1alpha1.Spec(
+                containers=[
+                    v1alpha1.Container(
+                        name="engine",
+                        image="vllm/vllm-openai:latest",
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                    ),
+                ],
+            ),
+        ),
+    )
     xr = v1alpha1.ModelReplica(
         metadata=metav1.ObjectMeta(
             name="test-replica",
             namespace="ml-team",
-            labels={
-                "modelplane.ai/deployment": "my-deployment",
-                "modelplane.ai/cluster": "cluster-a",
-                "modelplane.ai/replica-index": "0",
-            },
+            labels={"modelplane.ai/deployment": "my-deployment", "modelplane.ai/replica-index": "0"},
         ),
         spec=v1alpha1.SpecModel1(
-            clusterName="cluster-a",
             serving=serving,
             engines=[
-                v1alpha1.Engine(
-                    name="prefill",
-                    phase="Prefill",
-                    copies=1,
-                    members=[
-                        v1alpha1.Member(
-                            role="Standalone",
-                            nodePoolName="frontier",
-                            deviceRequests=[
-                                v1alpha1.DeviceRequest(
-                                    name="gpu",
-                                    deviceClassName="gpu.nvidia.com",
-                                    count=1,
-                                    selectors=[
-                                        v1alpha1.Selector(
-                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
-                                        )
-                                    ],
-                                ),
-                            ],
-                            template=v1alpha1.Template(
-                                spec=v1alpha1.Spec(
-                                    containers=[
-                                        v1alpha1.Container(
-                                            name="engine",
-                                            image="vllm/vllm-openai:latest",
-                                            args=["--model=Qwen/Qwen3-0.6B"],
-                                        ),
-                                    ],
-                                ),
-                            ),
-                        ),
-                    ],
-                ),
-                v1alpha1.Engine(
-                    name="decode",
-                    phase="Decode",
-                    copies=1,
-                    members=[
-                        v1alpha1.Member(
-                            role="Standalone",
-                            nodePoolName="frontier",
-                            deviceRequests=[
-                                v1alpha1.DeviceRequest(
-                                    name="gpu",
-                                    deviceClassName="gpu.nvidia.com",
-                                    count=1,
-                                    selectors=[
-                                        v1alpha1.Selector(
-                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
-                                        )
-                                    ],
-                                ),
-                            ],
-                            template=v1alpha1.Template(
-                                spec=v1alpha1.Spec(
-                                    containers=[
-                                        v1alpha1.Container(
-                                            name="engine",
-                                            image="vllm/vllm-openai:latest",
-                                            args=["--model=Qwen/Qwen3-0.6B"],
-                                        ),
-                                    ],
-                                ),
-                            ),
-                        ),
-                    ],
-                ),
+                v1alpha1.Engine(name="prefill", phase="Prefill", copies=1, members=[member]),
+                v1alpha1.Engine(name="decode", phase="Decode", copies=1, members=[member]),
             ],
         ),
     )
@@ -280,6 +316,7 @@ def _deployment(*, ready: fnv1.Ready, name: str, claim_template_name: str, label
                                         ],
                                         "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
                                         "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                        "priorityClassName": "modelplane",
                                         "resourceClaims": [
                                             {
                                                 "name": "devices",
@@ -329,7 +366,7 @@ def _route(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "gateway.networking.k8s.io/v1",
                             "kind": "HTTPRoute",
-                            "metadata": {"name": "test-replica", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d", "namespace": "mp-ml-team-51733"},
                             "spec": {
                                 "parentRefs": [{"name": "cluster-gateway", "namespace": "modelplane-system"}],
                                 "rules": [
@@ -338,7 +375,7 @@ def _route(*, ready: fnv1.Ready) -> fnv1.Resource:
                                             {
                                                 "path": {
                                                     "type": "PathPrefix",
-                                                    "value": "/ml-team/test-replica/",
+                                                    "value": "/ml-team/test-replica-7206d/",
                                                 }
                                             }
                                         ],
@@ -358,7 +395,7 @@ def _route(*, ready: fnv1.Ready) -> fnv1.Resource:
                                             {
                                                 "group": "inference.networking.k8s.io",
                                                 "kind": "InferencePool",
-                                                "name": "test-replica-pool",
+                                                "name": "test-replica-7206d-pool",
                                             }
                                         ],
                                     }
@@ -433,11 +470,11 @@ def _inference_pool(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "inference.networking.k8s.io/v1",
                             "kind": "InferencePool",
-                            "metadata": {"name": "test-replica-pool", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-pool", "namespace": "mp-ml-team-51733"},
                             "spec": {
-                                "selector": {"matchLabels": {"modelplane.ai/serving": "test-replica"}},
+                                "selector": {"matchLabels": {"modelplane.ai/serving": "test-replica-7206d"}},
                                 "targetPorts": [{"number": 8000}],
-                                "endpointPickerRef": {"name": "test-replica-epp", "port": {"number": 9002}},
+                                "endpointPickerRef": {"name": "test-replica-7206d-epp", "port": {"number": 9002}},
                             },
                         }
                     },
@@ -475,15 +512,15 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "apps/v1",
                             "kind": "Deployment",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "spec": {
                                 "replicas": 2,
                                 "strategy": {"rollingUpdate": {"maxUnavailable": 1}},
-                                "selector": {"matchLabels": {"app": "test-replica-epp"}},
+                                "selector": {"matchLabels": {"app": "test-replica-7206d-epp"}},
                                 "template": {
                                     "metadata": {
                                         "labels": {
-                                            "app": "test-replica-epp",
+                                            "app": "test-replica-7206d-epp",
                                             "modelplane.ai/role": "picker",
                                             "modelplane.ai/deployment": "my-deployment",
                                             "modelplane.ai/replica": "0",
@@ -491,7 +528,7 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                                         "annotations": {"modelplane.ai/epp-config-checksum": config_checksum},
                                     },
                                     "spec": {
-                                        "serviceAccountName": "test-replica-epp",
+                                        "serviceAccountName": "test-replica-7206d-epp",
                                         "containers": [
                                             {
                                                 "name": "epp",
@@ -507,7 +544,10 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                                                     "--metrics-endpoint-auth=false",
                                                 ],
                                                 "env": [
-                                                    {"name": "MODELPLANE_POOL_NAME", "value": "test-replica-pool"},
+                                                    {
+                                                        "name": "MODELPLANE_POOL_NAME",
+                                                        "value": "test-replica-7206d-pool",
+                                                    },
                                                     {"name": "MODELPLANE_POOL_NAMESPACE", "value": "mp-ml-team-51733"},
                                                     {"name": "MODELPLANE_GRPC_PORT", "value": "9002"},
                                                     {"name": "MODELPLANE_GRPC_HEALTH_PORT", "value": "9003"},
@@ -529,7 +569,7 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                                         "volumes": [
                                             {
                                                 "name": "config",
-                                                "configMap": {"name": "test-replica-epp"},
+                                                "configMap": {"name": "test-replica-7206d-epp"},
                                             }
                                         ],
                                         "topologySpreadConstraints": [
@@ -537,7 +577,7 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                                                 "maxSkew": 1,
                                                 "topologyKey": "kubernetes.io/hostname",
                                                 "whenUnsatisfiable": "ScheduleAnyway",
-                                                "labelSelector": {"matchLabels": {"app": "test-replica-epp"}},
+                                                "labelSelector": {"matchLabels": {"app": "test-replica-7206d-epp"}},
                                                 "matchLabelKeys": ["pod-template-hash"],
                                             },
                                         ],
@@ -567,7 +607,7 @@ def _epp_config(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "v1",
                             "kind": "ConfigMap",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "data": {
                                 "epp-config.yaml": (
                                     "apiVersion: llm-d.ai/v1alpha1\n"
@@ -615,7 +655,7 @@ def _epp_role(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "rbac.authorization.k8s.io/v1",
                             "kind": "Role",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "rules": [
                                 {
                                     "apiGroups": [""],
@@ -656,18 +696,18 @@ def _epp_role_binding(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "rbac.authorization.k8s.io/v1",
                             "kind": "RoleBinding",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "subjects": [
                                 {
                                     "kind": "ServiceAccount",
-                                    "name": "test-replica-epp",
+                                    "name": "test-replica-7206d-epp",
                                     "namespace": "mp-ml-team-51733",
                                 }
                             ],
                             "roleRef": {
                                 "apiGroup": "rbac.authorization.k8s.io",
                                 "kind": "Role",
-                                "name": "test-replica-epp",
+                                "name": "test-replica-7206d-epp",
                             },
                         }
                     },
@@ -692,7 +732,7 @@ def _epp_service_account(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "v1",
                             "kind": "ServiceAccount",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                         }
                     },
                 },
@@ -716,9 +756,9 @@ def _epp_service(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "v1",
                             "kind": "Service",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "spec": {
-                                "selector": {"app": "test-replica-epp"},
+                                "selector": {"app": "test-replica-7206d-epp"},
                                 "ports": [
                                     {
                                         "name": "grpc-ext-proc",
@@ -753,11 +793,12 @@ def _replica_observation() -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "agent.modelplane.ai/v1alpha1",
                             "kind": "ReplicaObservation",
-                            "metadata": {"name": "test-replica", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d", "namespace": "mp-ml-team-51733"},
                             "spec": {
                                 "podSelector": {
                                     "matchLabels": {
                                         "modelplane.ai/deployment": "my-deployment",
+                                        "modelplane.ai/placement": "test-replica-7206d",
                                         "modelplane.ai/replica": "0",
                                     },
                                     "matchExpressions": [{"key": "modelplane.ai/engine", "operator": "Exists"}],
@@ -786,10 +827,10 @@ def _epp_disruption_budget(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "manifest": {
                             "apiVersion": "policy/v1",
                             "kind": "PodDisruptionBudget",
-                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                            "metadata": {"name": "test-replica-7206d-epp", "namespace": "mp-ml-team-51733"},
                             "spec": {
                                 "maxUnavailable": 1,
-                                "selector": {"matchLabels": {"app": "test-replica-epp"}},
+                                "selector": {"matchLabels": {"app": "test-replica-7206d-epp"}},
                                 "unhealthyPodEvictionPolicy": "AlwaysAllow",
                             },
                         }
@@ -857,6 +898,35 @@ def _observed_object(*, ready: bool) -> fnv1.Resource:
     )
 
 
+def _unsynced_object(*, message: str) -> fnv1.Resource:
+    """A composed Object that's Ready, as provider-kubernetes reports one it created but now can't update."""
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                "kind": "Object",
+                "status": {
+                    "conditions": [
+                        {
+                            "type": "Ready",
+                            "status": "True",
+                            "reason": "Available",
+                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                        },
+                        {
+                            "type": "Synced",
+                            "status": "False",
+                            "reason": "ReconcileError",
+                            "message": message,
+                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                        },
+                    ],
+                },
+            }
+        ),
+    )
+
+
 def _to_dict(msg: message.Message) -> dict:
     """msg as a dict with sorted keys, so pytest's diff of two lines them up."""
     return json.loads(json_format.MessageToJson(msg, sort_keys=True))
@@ -876,17 +946,22 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_prefill_decode_replica(serving=v1alpha1.Serving(mode="PrefillDecode")),
                 resources={
-                    "workload-native-prefill": _observed_deployment(ready=True, ready_replicas=1),
-                    "workload-native-decode": _observed_deployment(ready=True, ready_replicas=1),
+                    "cluster-a/test-replica-7206d/workload-native-prefill": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/workload-native-decode": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["prefill", "decode"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(),
+            desired=fnv1.State(composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED)),
             results=[
                 fnv1.Result(
                     severity=fnv1.SEVERITY_FATAL,
@@ -896,6 +971,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -904,6 +980,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
                 fnv1.Condition(
@@ -925,17 +1002,22 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_prefill_decode_replica(serving=v1alpha1.Serving(mode="PrefillDecode")),
                 resources={
-                    "workload-native-prefill": _observed_deployment(ready=True, ready_replicas=1),
-                    "workload-native-decode": _observed_deployment(ready=False, ready_replicas=0),
+                    "cluster-a/test-replica-7206d/workload-native-prefill": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/workload-native-decode": _observed_deployment(
+                        ready=False, ready_replicas=0
+                    ),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["prefill", "decode"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(),
+            desired=fnv1.State(composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED)),
             results=[
                 fnv1.Result(
                     severity=fnv1.SEVERITY_FATAL,
@@ -945,6 +1027,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -953,6 +1036,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="ModelStarting"),
                 fnv1.Condition(
@@ -977,12 +1061,13 @@ COMPOSE_CASES = [
                 )
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["prefill", "decode"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(),
+            desired=fnv1.State(composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED)),
             results=[
                 fnv1.Result(
                     severity=fnv1.SEVERITY_FATAL,
@@ -992,6 +1077,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1000,6 +1086,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(
@@ -1053,59 +1140,63 @@ COMPOSE_CASES = [
                 )
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["prefill", "decode"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-prefill": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-prefill": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-prefill-10d7e",
-                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        name="test-replica-7206d-prefill-1e7e0",
+                        claim_template_name="test-replica-7206d-prefill-standalone-devices-bdee5-1871d",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "prefill",
                             "modelplane.ai/replica": "0",
                             "modelplane.ai/phase": "Prefill",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-prefill-10d7e",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-prefill-1e7e0",
                             "llm-d.ai/role": "prefill",
                         },
                     ),
-                    "resource-claim-prefill-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    "cluster-a/test-replica-7206d/resource-claim-prefill-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-prefill-standalone-devices-bdee5-1871d"
                     ),
-                    "workload-native-decode": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-decode": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-decode-44185",
-                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        name="test-replica-7206d-decode-127f1",
+                        claim_template_name="test-replica-7206d-decode-standalone-devices-bdee5-1eec2",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "decode",
                             "modelplane.ai/replica": "0",
                             "modelplane.ai/phase": "Decode",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-decode-44185",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-decode-127f1",
                             "llm-d.ai/role": "decode",
                         },
                     ),
-                    "resource-claim-decode-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    "cluster-a/test-replica-7206d/resource-claim-decode-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-decode-standalone-devices-bdee5-1eec2"
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
                     ),
                     # The user's config, rendered as JSON with its keys sorted.
-                    "epp-config": fnv1.Resource(
+                    "cluster-a/test-replica-7206d/epp-config": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
                                 "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
@@ -1117,7 +1208,10 @@ COMPOSE_CASES = [
                                         "manifest": {
                                             "apiVersion": "v1",
                                             "kind": "ConfigMap",
-                                            "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
+                                            "metadata": {
+                                                "name": "test-replica-7206d-epp",
+                                                "namespace": "mp-ml-team-51733",
+                                            },
                                             "data": {
                                                 "epp-config.yaml": (
                                                     "{\n"
@@ -1132,11 +1226,15 @@ COMPOSE_CASES = [
                             }
                         ),
                     ),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
                 },
             ),
             results=[
@@ -1155,6 +1253,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1163,6 +1262,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(
@@ -1185,43 +1285,50 @@ COMPOSE_CASES = [
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(composite=_model_replica(copies=1)),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
                 },
             ),
             results=[
@@ -1233,6 +1340,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1241,6 +1349,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(
                     type="ModelAccepted",
                     status=fnv1.STATUS_CONDITION_FALSE,
@@ -1264,61 +1373,66 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
-        name="ObservationKept",
-        reason="A replica keeps its ReplicaObservation once composed, even when its cluster stops publishing an observation of its pool.",
+        name="ClusterMoved",
+        reason=(
+            "A replica that moved cluster composes everything afresh on its new cluster and nothing on its old one, "
+            "so Crossplane deletes what it left there."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "replica-observation": fnv1.Resource(
-                        resource=resource.dict_to_struct(
-                            {
-                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
-                                "kind": "Object",
-                                "spec": {"forProvider": {"manifest": {"kind": "ReplicaObservation"}}},
-                            }
-                        )
+                    "cluster-b/test-replica-3c1f2/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
                     ),
+                    "cluster-b/test-replica-3c1f2/model-route": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
                 },
             ),
             results=[
@@ -1330,6 +1444,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1338,6 +1453,559 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
+                fnv1.Condition(
+                    type="ModelAccepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Deploying",
+                ),
+                fnv1.Condition(
+                    type="ModelServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                ),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 1 engine copies ready",
+                ),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForObservation"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="ReturnedToCluster",
+        reason=(
+            "A replica placed back on a cluster it left composes its objects under names for the new placement, and "
+            "none under the old placement's, which are still terminating, so Crossplane deletes them."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1),
+                resources={
+                    "cluster-a/test-replica-3c1f2/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-3c1f2/model-route": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
+                        },
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
+                    ),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "binding": _binding_selector(),
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
+                fnv1.Condition(
+                    type="ModelAccepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Deploying",
+                ),
+                fnv1.Condition(
+                    type="ModelServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                ),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 1 engine copies ready",
+                ),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForObservation"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="Draining",
+        reason=(
+            "A replica whose placement is draining keeps its workload while its deployment withdraws its endpoint, "
+            "and reports Draining."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(composite=_model_replica(copies=1)),
+            required_resources={
+                "binding": fnv1.Resources(
+                    items=[
+                        _binding(
+                            engines=["main"],
+                            holds=None,
+                            drain={
+                                "reason": "Preempted",
+                                "startTime": "2026-12-02T10:04:12Z",
+                                "preemptorRef": {"namespace": "research", "name": "llama-0"},
+                            },
+                        )
+                    ]
+                ),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
+                        },
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
+                    ),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "binding": _binding_selector(),
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Scheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Draining",
+                    message="Leaving cluster-a: Preempted",
+                ),
+                fnv1.Condition(
+                    type="ModelAccepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Deploying",
+                ),
+                fnv1.Condition(
+                    type="ModelServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                ),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 1 engine copies ready",
+                ),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForObservation"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="Preempting",
+        reason=(
+            "A replica whose placement holds room on its victims' nodes composes its workload as any placed replica "
+            "does, and reports Preempting."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(composite=_model_replica(copies=1)),
+            required_resources={
+                "binding": fnv1.Resources(
+                    items=[
+                        _binding(
+                            engines=["main"],
+                            holds=[
+                                {
+                                    "nodePoolName": "frontier",
+                                    "nodes": [{"name": "ip-10-0-41-7.ec2.internal", "devices": {"gpu.nvidia.com": 1}}],
+                                }
+                            ],
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
+                        },
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
+                    ),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "binding": _binding_selector(),
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Scheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Preempting",
+                    message="Waiting for less important replicas to stop and free its room",
+                ),
+                fnv1.Condition(
+                    type="ModelAccepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Deploying",
+                ),
+                fnv1.Condition(
+                    type="ModelServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                ),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForModel",
+                    message="0 of 1 engine copies ready",
+                ),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForObservation"
+                ),
+            ],
+        ),
+    ),
+    # A replica returns to waiting with its resources on its last cluster still
+    # observed. Composing none of them has Crossplane delete them, and
+    # ModelPodsScheduled stops relaying what that cluster's agent last saw.
+    Case(
+        name="Waiting",
+        reason=(
+            "A replica whose binding says it waits composes nothing, says why it waits, and reports its model and "
+            "pods waiting, with the XR not ready."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "binding": fnv1.Resources(items=[_waiting_binding(reason="InsufficientCapacity")]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(composite=fnv1.Resource(ready=fnv1.READY_FALSE)),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(resources={"binding": _binding_selector()}),
+            conditions=[
+                fnv1.Condition(
+                    type="Scheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="InsufficientCapacity",
+                    message=(
+                        "No cluster has room, and preempting less important replicas wouldn't make enough, or its "
+                        "class never preempts"
+                    ),
+                ),
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(type="ModelReady", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="NoBinding",
+        reason=(
+            "A replica with no binding, because no FleetScheduler selects its namespace, composes nothing and says so."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(composite=_model_replica(copies=1)),
+            required_resources={"binding": fnv1.Resources(items=[])},
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(composite=fnv1.Resource(ready=fnv1.READY_FALSE)),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(resources={"binding": _binding_selector()}),
+            conditions=[
+                fnv1.Condition(
+                    type="Scheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoFleetScheduler",
+                    message="No FleetScheduler selects this replica's namespace",
+                ),
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(type="ModelReady", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="BindingMismatch",
+        reason=(
+            "A binding that doesn't place an engine its replica now has gets a fatal result, which leaves the "
+            "replica's existing resources as they are until the FleetScheduler places it again."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                },
+            ),
+            required_resources={
+                "binding": fnv1.Resources(items=[_binding(engines=["prefill"], holds=None, drain=None)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_FATAL,
+                    message=(
+                        "Waiting for the FleetScheduler to place the replica as it is now: the binding doesn't place "
+                        "the Standalone member of engine main"
+                    ),
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(resources={"binding": _binding_selector()}),
+            conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
+            ],
+        ),
+    ),
+    Case(
+        name="ObservationKept",
+        reason="A replica keeps its ReplicaObservation once composed, even when its cluster stops publishing an observation of its pool.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1),
+                resources={
+                    "cluster-a/test-replica-7206d/replica-observation": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {"forProvider": {"manifest": {"kind": "ReplicaObservation"}}},
+                            }
+                        )
+                    ),
+                },
+            ),
+            required_resources={
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_UNSPECIFIED,
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
+                        },
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
+                    ),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Composing vllm/vllm-openai:latest on cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "binding": _binding_selector(),
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(
                     type="ModelAccepted",
                     status=fnv1.STATUS_CONDITION_FALSE,
@@ -1362,12 +2030,15 @@ COMPOSE_CASES = [
     ),
     Case(
         name="ObservationRelayed",
-        reason="A replica relays that the agent has seen its pods scheduled, and when it first saw their claims allocated on each pool.",
+        reason=(
+            "A replica relays that the agent has seen its pods scheduled, when it first saw their claims allocated on "
+            "each pool, and the nodes its devices are on."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "replica-observation": fnv1.Resource(
+                    "cluster-a/test-replica-7206d/replica-observation": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
                                 "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
@@ -1378,11 +2049,12 @@ COMPOSE_CASES = [
                                         "manifest": {
                                             "apiVersion": "agent.modelplane.ai/v1alpha1",
                                             "kind": "ReplicaObservation",
-                                            "metadata": {"name": "test-replica", "namespace": "mp-ml-team-51733"},
+                                            "metadata": {"name": "test-replica-7206d", "namespace": "mp-ml-team-51733"},
                                             "spec": {
                                                 "podSelector": {
                                                     "matchLabels": {
                                                         "modelplane.ai/deployment": "my-deployment",
+                                                        "modelplane.ai/placement": "test-replica-7206d",
                                                         "modelplane.ai/replica": "0",
                                                     },
                                                     "matchExpressions": [
@@ -1423,6 +2095,12 @@ COMPOSE_CASES = [
                                                     {
                                                         "name": "frontier",
                                                         "lastAllocationTime": "2026-10-20T10:02:13.482915Z",
+                                                        "nodes": [
+                                                            {
+                                                                "name": "ip-10-0-54-161.ec2.internal",
+                                                                "devices": {"gpu.nvidia.com": 1},
+                                                            },
+                                                        ],
                                                     },
                                                 ],
                                             },
@@ -1435,52 +2113,59 @@ COMPOSE_CASES = [
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=fnv1.Resource(
-                    resource=resource.dict_to_struct(
+                composite=_desired_replica(
+                    pools=[
                         {
-                            "status": {
-                                "pools": [{"name": "frontier", "lastAllocationTime": "2026-10-20T10:02:13.482915Z"}]
-                            }
+                            "name": "frontier",
+                            "lastAllocationTime": "2026-10-20T10:02:13.482915Z",
+                            "nodes": [{"name": "ip-10-0-54-161.ec2.internal", "devices": {"gpu.nvidia.com": 1}}],
                         }
-                    )
+                    ],
+                    ready=fnv1.READY_UNSPECIFIED,
                 ),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
                 },
             ),
             results=[
@@ -1492,6 +2177,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1500,6 +2186,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(
                     type="ModelAccepted",
                     status=fnv1.STATUS_CONDITION_FALSE,
@@ -1528,7 +2215,7 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "replica-observation": fnv1.Resource(
+                    "cluster-a/test-replica-7206d/replica-observation": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
                                 "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
@@ -1539,11 +2226,12 @@ COMPOSE_CASES = [
                                         "manifest": {
                                             "apiVersion": "agent.modelplane.ai/v1alpha1",
                                             "kind": "ReplicaObservation",
-                                            "metadata": {"name": "test-replica", "namespace": "mp-ml-team-51733"},
+                                            "metadata": {"name": "test-replica-7206d", "namespace": "mp-ml-team-51733"},
                                             "spec": {
                                                 "podSelector": {
                                                     "matchLabels": {
                                                         "modelplane.ai/deployment": "my-deployment",
+                                                        "modelplane.ai/placement": "test-replica-7206d",
                                                         "modelplane.ai/replica": "0",
                                                     },
                                                     "matchExpressions": [
@@ -1591,43 +2279,50 @@ COMPOSE_CASES = [
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
                 },
             ),
             results=[
@@ -1644,6 +2339,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1652,6 +2348,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(
                     type="ModelAccepted",
                     status=fnv1.STATUS_CONDITION_FALSE,
@@ -1680,42 +2377,49 @@ COMPOSE_CASES = [
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(composite=_model_replica(copies=1)),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
                 },
             ),
             results=[
@@ -1727,6 +2431,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1735,6 +2440,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(
@@ -1760,7 +2466,7 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "workload-llmd-main": fnv1.Resource(
+                    "cluster-a/test-replica-7206d/workload-llmd-main": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
                                 "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
@@ -1782,42 +2488,49 @@ COMPOSE_CASES = [
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
                 },
             ),
             results=[
@@ -1829,6 +2542,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1837,6 +2551,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="Deploying"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(
@@ -1855,10 +2570,11 @@ COMPOSE_CASES = [
         reason="Before its cluster resolves, a replica composes nothing and reports waiting, with the XR not ready.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(composite=_model_replica(copies=1)),
+            required_resources={"binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)])},
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(composite=fnv1.Resource(ready=fnv1.READY_FALSE)),
+            desired=fnv1.State(composite=_desired_replica(pools=None, ready=fnv1.READY_FALSE)),
             results=[
                 fnv1.Result(
                     severity=fnv1.SEVERITY_NORMAL,
@@ -1868,6 +2584,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1876,6 +2593,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(type="ModelReady", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
@@ -1890,11 +2608,14 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(composite=_model_replica(copies=1)),
-            required_resources={"cluster": fnv1.Resources(items=[_cluster(provider_config_ref=None, observed=False)])},
+            required_resources={
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref=None, observed=False)]),
+            },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(composite=fnv1.Resource(ready=fnv1.READY_FALSE)),
+            desired=fnv1.State(composite=_desired_replica(pools=None, ready=fnv1.READY_FALSE)),
             results=[
                 fnv1.Result(
                     severity=fnv1.SEVERITY_NORMAL,
@@ -1904,6 +2625,7 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1912,6 +2634,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForCluster"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
                 fnv1.Condition(type="ModelReady", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForModel"),
@@ -1932,54 +2655,64 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_TRUE,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_UNSPECIFIED),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -1988,6 +2721,109 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForRouting"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForRouting",
+                    message="1 of 1 engine copies ready",
+                ),
+                fnv1.Condition(
+                    type="ModelPodsScheduled", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForObservation"
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="ResourceUnsynced",
+        reason=(
+            "A composed Object that provider-kubernetes can't apply to the cluster is reported in a warning, "
+            "since Crossplane's Synced on the replica covers only applying the Object itself."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _unsynced_object(
+                        message='cannot apply object: admission webhook "routes.example.com" denied the request'
+                    ),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
+                resources={
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
+                        copies=1,
+                        ready=fnv1.READY_TRUE,
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
+                        },
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
+                    ),
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp": _epp(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(
+                        ready=fnv1.READY_UNSPECIFIED
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "binding": _binding_selector(),
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_WARNING,
+                    message=(
+                        "Can't apply model-route to cluster-a: cannot apply object: admission webhook "
+                        '"routes.example.com" denied the request'
+                    ),
+                ),
+            ],
+            conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForRouting"),
                 fnv1.Condition(
@@ -2015,62 +2851,68 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=False),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=False),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_TRUE,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
-                    "replica-observation": _replica_observation(),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2079,6 +2921,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForRouting"),
                 fnv1.Condition(
@@ -2106,62 +2949,68 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=1),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=False),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=False),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         copies=1,
                         ready=fnv1.READY_TRUE,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "replica-observation": _replica_observation(),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2170,6 +3019,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="WaitingForRouting"),
                 fnv1.Condition(
@@ -2194,61 +3044,67 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=2),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=False, ready_replicas=1),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=False, ready_replicas=1
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2257,6 +3113,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
                 fnv1.Condition(
@@ -2275,61 +3132,67 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=2),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=False, ready_replicas=0),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=False, ready_replicas=0
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2338,6 +3201,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_FALSE, reason="ModelStarting"),
                 fnv1.Condition(
@@ -2359,61 +3223,67 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=2),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=False, ready_replicas=2),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=False, ready_replicas=2
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2422,6 +3292,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
                 fnv1.Condition(
@@ -2440,61 +3311,67 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=2),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=2),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=2
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         ready=fnv1.READY_TRUE,
                         copies=2,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2503,6 +3380,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
                 fnv1.Condition(
@@ -2524,62 +3402,68 @@ COMPOSE_CASES = [
             observed=fnv1.State(
                 composite=_model_replica(copies=2),
                 resources={
-                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=2),
-                    "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
-                    "inference-pool": _observed_object(ready=True),
-                    "epp": _observed_object(ready=True),
-                    "epp-config": _observed_object(ready=True),
-                    "epp-role": _observed_object(ready=True),
-                    "epp-rolebinding": _observed_object(ready=True),
-                    "epp-serviceaccount": _observed_object(ready=True),
-                    "epp-service": _observed_object(ready=True),
-                    "epp-disruption-budget": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/workload-native-main": _observed_deployment(
+                        ready=True, ready_replicas=2
+                    ),
+                    "cluster-a/test-replica-7206d/model-route": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/inference-pool": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-config": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-role": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-service": _observed_object(ready=True),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _observed_object(ready=True),
                 },
             ),
             required_resources={
-                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
+                "binding": fnv1.Resources(items=[_binding(engines=["main"], holds=None, drain=None)]),
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
+                composite=_desired_replica(pools=None, ready=fnv1.READY_UNSPECIFIED),
                 resources={
-                    "workload-native-main": _deployment(
+                    "cluster-a/test-replica-7206d/workload-native-main": _deployment(
                         ready=fnv1.READY_TRUE,
                         copies=2,
-                        name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        name="test-replica-7206d-main-697b0",
+                        claim_template_name="test-replica-7206d-main-standalone-devices-bdee5-4b013",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/replica": "0",
+                            "modelplane.ai/placement": "test-replica-7206d",
                             "modelplane.ai/role": "Standalone",
-                            "modelplane.ai/serving": "test-replica",
-                            "modelplane.ai/workload": "test-replica-main-6b608",
+                            "modelplane.ai/serving": "test-replica-7206d",
+                            "modelplane.ai/workload": "test-replica-7206d-main-697b0",
                         },
                     ),
-                    "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "cluster-a/test-replica-7206d/model-route": _route(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/resource-claim-main-standalone-bdee5": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-7206d-main-standalone-devices-bdee5-4b013"
                     ),
-                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
-                    "epp": _epp(
+                    "cluster-a/test-replica-7206d/inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp": _epp(
                         ready=fnv1.READY_TRUE,
                         config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
                     ),
-                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
-                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
-                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
-                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
-                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
-                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
-                    "replica-observation": _replica_observation(),
+                    "cluster-a/test-replica-7206d/epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                    "cluster-a/test-replica-7206d/replica-observation": _replica_observation(),
                 },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
+                    "binding": _binding_selector(),
                     "cluster": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
                         kind="InferenceCluster",
@@ -2588,6 +3472,7 @@ COMPOSE_CASES = [
                 },
             ),
             conditions=[
+                fnv1.Condition(type="Scheduled", status=fnv1.STATUS_CONDITION_TRUE, reason="Scheduled"),
                 fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
                 fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
                 fnv1.Condition(
@@ -2610,3 +3495,246 @@ def test_compose(case: Case) -> None:
     """RunFunction dispatches to a backend to compose serving resources on a remote cluster."""
     got = asyncio.run(fn.FunctionRunner().RunFunction(case.req, None))
     assert _to_dict(got) == _to_dict(case.want), case.reason
+
+
+SCHEDULED_CASES = [
+    ScheduledCase(
+        name="NoBinding",
+        reason="A replica with no binding, which no FleetScheduler selects, says so.",
+        binding=None,
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="NoFleetScheduler",
+            message="No FleetScheduler selects this replica's namespace",
+        ),
+    ),
+    ScheduledCase(
+        name="Scheduled",
+        reason="A replica whose binding places it, with no holds or drain, is Scheduled.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(
+                placement=mrbv1alpha1.Placement(
+                    clusterName="cluster-a",
+                    scheduledTime=datetime.datetime(2026, 12, 2, 9, 51, 3, tzinfo=datetime.UTC),
+                    engines=[
+                        mrbv1alpha1.Engine(
+                            name="main",
+                            members=[mrbv1alpha1.Member(role="Standalone", nodePoolName="frontier")],
+                        )
+                    ],
+                )
+            )
+        ),
+        want=resource.Condition(typ="Scheduled", status="True", reason="Scheduled"),
+    ),
+    ScheduledCase(
+        name="Queued",
+        reason="A waiting replica reports the reason its binding gives, with a message saying what it means.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="Queued")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="Queued",
+            message="Would fit the room clusters have, but replicas ahead of it in the order take that room first",
+        ),
+    ),
+    ScheduledCase(
+        name="NoMatchingCluster",
+        reason="A replica no cluster could ever run says so.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="NoMatchingCluster")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="NoMatchingCluster",
+            message=(
+                "No Ready cluster could run this replica, even an empty one, given its selector, tolerations, devices "
+                "and cache"
+            ),
+        ),
+    ),
+    ScheduledCase(
+        name="InsufficientCapacity",
+        reason="A replica that matches clusters but fits on none says so.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="InsufficientCapacity")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="InsufficientCapacity",
+            message=(
+                "No cluster has room, and preempting less important replicas wouldn't make enough, or its class "
+                "never preempts"
+            ),
+        ),
+    ),
+    ScheduledCase(
+        name="PriorityClassNotFound",
+        reason="A replica that names a ModelPriorityClass that doesn't exist says so.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="PriorityClassNotFound")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="PriorityClassNotFound",
+            message="Names a ModelPriorityClass that doesn't exist",
+        ),
+    ),
+    ScheduledCase(
+        name="PriorityClassInvalid",
+        reason="A replica that names a ModelPriorityClass that doesn't match its schema says so.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="PriorityClassInvalid")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="PriorityClassInvalid",
+            message="Names a ModelPriorityClass that doesn't match its schema",
+        ),
+    ),
+    ScheduledCase(
+        name="ReplicaInvalid",
+        reason="A replica that doesn't match its schema, or has a nodeSelector that doesn't compile, says so.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(waiting=mrbv1alpha1.Waiting(reason="ReplicaInvalid")),
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="False",
+            reason="ReplicaInvalid",
+            message="Doesn't match its schema, or has a nodeSelector that doesn't compile",
+        ),
+    ),
+    ScheduledCase(
+        name="Preempting",
+        reason="A replica whose placement holds room on its victims' nodes is Preempting.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(
+                placement=mrbv1alpha1.Placement(
+                    clusterName="cluster-a",
+                    scheduledTime=datetime.datetime(2026, 12, 2, 10, 4, 12, tzinfo=datetime.UTC),
+                    engines=[
+                        mrbv1alpha1.Engine(
+                            name="main",
+                            members=[mrbv1alpha1.Member(role="Standalone", nodePoolName="frontier")],
+                        )
+                    ],
+                    holds=[
+                        mrbv1alpha1.Hold(
+                            nodePoolName="frontier",
+                            nodes=[mrbv1alpha1.Node(name="ip-10-0-41-7.ec2.internal", devices={"gpu.nvidia.com": 1})],
+                        )
+                    ],
+                )
+            )
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="True",
+            reason="Preempting",
+            message="Waiting for less important replicas to stop and free its room",
+        ),
+    ),
+    ScheduledCase(
+        name="Draining",
+        reason="A replica whose placement is draining is Draining, and its message gives the reason it's leaving.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(
+                placement=mrbv1alpha1.Placement(
+                    clusterName="cluster-a",
+                    scheduledTime=datetime.datetime(2026, 12, 2, 9, 51, 3, tzinfo=datetime.UTC),
+                    engines=[
+                        mrbv1alpha1.Engine(
+                            name="main",
+                            members=[mrbv1alpha1.Member(role="Standalone", nodePoolName="frontier")],
+                        )
+                    ],
+                    drain=mrbv1alpha1.Drain(
+                        reason="Preempted",
+                        startTime=datetime.datetime(2026, 12, 2, 10, 4, 12, tzinfo=datetime.UTC),
+                        preemptorRef=mrbv1alpha1.PreemptorRef(namespace="research", name="llama-0"),
+                    ),
+                )
+            )
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="True",
+            reason="Draining",
+            message="Leaving cluster-a: Preempted",
+        ),
+    ),
+    ScheduledCase(
+        name="PlacementFrozen",
+        reason="A replica whose placement the FleetScheduler froze is still Scheduled, and says why it won't move.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(
+                placement=mrbv1alpha1.Placement(
+                    clusterName="cluster-a",
+                    scheduledTime=datetime.datetime(2026, 12, 2, 9, 51, 3, tzinfo=datetime.UTC),
+                    engines=[
+                        mrbv1alpha1.Engine(
+                            name="main",
+                            members=[mrbv1alpha1.Member(role="Standalone", nodePoolName="frontier")],
+                        )
+                    ],
+                    frozen=mrbv1alpha1.Frozen(reason="ReplicaInvalid"),
+                )
+            )
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="True",
+            reason="PlacementFrozen",
+            message=(
+                "Left on cluster-a as it is, and not rescheduled, while it doesn't match its schema, or has a "
+                "nodeSelector that doesn't compile"
+            ),
+        ),
+    ),
+    ScheduledCase(
+        name="PlacementFrozenWhileDraining",
+        reason="A frozen placement reports that it's frozen rather than draining, since its drain can't end until it thaws.",
+        binding=mrbv1alpha1.ModelReplicaBinding(
+            spec=mrbv1alpha1.Spec(
+                placement=mrbv1alpha1.Placement(
+                    clusterName="cluster-a",
+                    scheduledTime=datetime.datetime(2026, 12, 2, 9, 51, 3, tzinfo=datetime.UTC),
+                    engines=[
+                        mrbv1alpha1.Engine(
+                            name="main",
+                            members=[mrbv1alpha1.Member(role="Standalone", nodePoolName="frontier")],
+                        )
+                    ],
+                    drain=mrbv1alpha1.Drain(
+                        reason="ClusterUnsuitable",
+                        startTime=datetime.datetime(2026, 12, 2, 10, 4, 12, tzinfo=datetime.UTC),
+                    ),
+                    frozen=mrbv1alpha1.Frozen(reason="ClusterInvalid"),
+                )
+            )
+        ),
+        want=resource.Condition(
+            typ="Scheduled",
+            status="True",
+            reason="PlacementFrozen",
+            message=(
+                "Left on cluster-a as it is, and not rescheduled, while it runs on an InferenceCluster that doesn't "
+                "match its schema"
+            ),
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("case", SCHEDULED_CASES, ids=lambda case: case.name)
+def test_scheduled(case: ScheduledCase) -> None:
+    """A replica's Scheduled condition reports its binding."""
+    assert fn.scheduled(case.binding) == case.want, case.reason

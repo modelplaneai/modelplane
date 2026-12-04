@@ -43,6 +43,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 
+from function import placed
 from function.backends import base
 
 # Label set only on the leader clique. Grove propagates clique labels to every
@@ -56,8 +57,8 @@ _LABEL_CLIQUE_ROLE = "modelplane.ai/clique-role"
 class GroveBackend:
     def build(
         self,
-        replica: v1alpha1.ModelReplica,
-        engine: v1alpha1.Engine,
+        replica: placed.ModelReplica,
+        engine: placed.Engine,
         provider_config: str,
         serving_label: str,
         stack: str,
@@ -76,7 +77,7 @@ class GroveBackend:
 
         cache_volumes, cache_volume_mounts = base.cache_mounts(replica)
 
-        def container(member: v1alpha1.Member, *, serving: bool) -> dict:
+        def container(member: placed.Member, *, serving: bool) -> dict:
             engine_container = base.engine_container(member)
             args = list(engine_container.args or [])
             c = {
@@ -117,7 +118,7 @@ class GroveBackend:
                 c["ports"] = base.declared_ports(engine_container)
             return c
 
-        def pod_spec(member: v1alpha1.Member, c: dict) -> dict:
+        def pod_spec(member: placed.Member, c: dict) -> dict:
             spec = {
                 "containers": [c, *base.sidecar_containers(member)],
                 "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}, *cache_volumes],
@@ -146,6 +147,7 @@ class GroveBackend:
                 {
                     base.LABEL_SERVING: serving_label,
                     base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE,
+                    base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE,
                     _LABEL_CLIQUE_ROLE: "leader",
                 },
                 replica=replica,
@@ -169,7 +171,15 @@ class GroveBackend:
         # stable DNS name until it's listening.
         worker_clique = {
             "name": base.GROVE_WORKER_CLIQUE,
-            **base.pod_metadata(worker, {base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE}, replica=replica, engine=engine),
+            **base.pod_metadata(
+                worker,
+                {
+                    base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE,
+                    base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE,
+                },
+                replica=replica,
+                engine=engine,
+            ),
             "spec": {
                 "roleName": base.GROVE_WORKER_CLIQUE,
                 "replicas": worker_replicas,
@@ -186,14 +196,24 @@ class GroveBackend:
         # terminationDelay. A copy is still all-or-nothing through its cliques'
         # own minAvailable. Fields the defaulting webhook would fill in are set
         # explicitly so provider-kubernetes doesn't fight it on every reconcile.
+        # The gang's preemptibility is read off the PodCliqueSet, by KAI's pod
+        # grouper, and by Grove's KAI backend once it includes grove#992 (see
+        # GROVE_PREEMPTIBILITY_LABEL).
+        # Grove's KAI backend also takes the gang's priority from the
+        # PodCliqueSet's priorityClassName, not its pods'.
         copies = int(engine.copies or 1)
         pod_clique_set = {
             "apiVersion": "grove.io/v1alpha1",
             "kind": "PodCliqueSet",
-            "metadata": {"name": name, "namespace": base.remote_namespace(replica)},
+            "metadata": {
+                "name": name,
+                "namespace": base.remote_namespace(replica),
+                "labels": {base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE},
+            },
             "spec": {
                 "replicas": 1,
                 "template": {
+                    "priorityClassName": base.priority_class_name(replica),
                     "cliqueStartupType": "CliqueStartupTypeExplicit",
                     "terminationDelay": "4h",
                     "headlessServiceConfig": {"publishNotReadyAddresses": True},

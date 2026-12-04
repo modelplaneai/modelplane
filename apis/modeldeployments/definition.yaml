@@ -25,11 +25,12 @@ spec:
       jsonPath: .status.conditions[?(@.type=='ReplicasServing')].status
     # Serve a scale subresource so `kubectl scale` and event-driven autoscalers
     # (e.g. KEDA) can drive spec.replicas, the deployment's single scaling axis.
-    # statusReplicasPath points at the count of scheduled replicas, mirroring how
-    # Deployment, LeaderWorkerSet, and PodCliqueSet report status.replicas as the observed total
-    # and keep readiness separate. No labelSelectorPath: replica pods run on
-    # remote workload clusters, not alongside this XR, so metric-based HPA can't
-    # observe them; scaling is by kubectl or external metrics.
+    # statusReplicasPath points at the count of every replica, waiting or not,
+    # mirroring how Deployment, LeaderWorkerSet, and PodCliqueSet report
+    # status.replicas as the observed total and keep readiness separate. No
+    # labelSelectorPath: replica pods run on remote workload clusters, not
+    # alongside this XR, so metric-based HPA can't observe them; scaling is by
+    # kubectl or external metrics.
     subresources:
       scale:
         specReplicasPath: .spec.replicas
@@ -112,6 +113,20 @@ spec:
                     - rule: "(has(self.serving) && self.serving.mode == 'PrefillDecode') || !self.engines.exists(e, has(e.phase))"
                       message: "engine phase may only be set when serving.mode is PrefillDecode"
                     properties:
+                      priorityClassName:
+                        type: string
+                        minLength: 1
+                        maxLength: 242
+                        description: >-
+                          Name of the ModelPriorityClass that says how important
+                          this deployment's replicas are. When the fleet has
+                          more work than GPUs, Modelplane places more important
+                          replicas first, and stops less important ones to make
+                          room for them. Omitted, the replicas have priority 0.
+                          A replica whose class doesn't exist waits with the
+                          reason PriorityClassNotFound, or if it's already
+                          placed, keeps its placement. Changing the class
+                          reorders the fleet at once but restarts no pods.
                       clusterSelector:
                         type: object
                         description: >-
@@ -865,5 +880,15 @@ spec:
                 properties:
                   total:
                     type: integer
+                    description: >-
+                      How many ModelReplicas the deployment has, whether
+                      waiting for a cluster or not.
                   ready:
                     type: integer
+                    description: >-
+                      How many replicas are at full capacity.
+                  waiting:
+                    type: integer
+                    description: >-
+                      How many replicas have no placement. Each waits for a
+                      cluster, and its Scheduled condition says why.
