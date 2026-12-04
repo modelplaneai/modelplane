@@ -46,7 +46,7 @@ documentation](https://docs.docker.com/desktop/settings-and-maintenance/settings
 ## Install Crossplane
 
 Crossplane provides Modelplane's reconciliation engine and package management.
-Modelplane needs Crossplane v2.3 or newer. Install it with Helm:
+Modelplane needs Crossplane v2.4 or newer. Install it with Helm:
 
 ```bash
 helm repo add crossplane-stable https://charts.crossplane.io/stable

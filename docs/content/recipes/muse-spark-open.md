@@ -66,6 +66,10 @@ kubectl --kubeconfig ./workload-kubeconfig -n "$WORKLOAD_NAMESPACE" create secre
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/eks-b300-spot/inference-class.yaml" >}}
 
 {{< manifests "recipes/eks-b300-spot/inference-cluster.yaml" >}}

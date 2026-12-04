@@ -18,6 +18,10 @@ has ample headroom. Apply the platform side first, then the ML side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "guides/anthropic-messages-api/inference-class.yaml" >}}
 
 {{< manifests "guides/anthropic-messages-api/inference-cluster.yaml" >}}

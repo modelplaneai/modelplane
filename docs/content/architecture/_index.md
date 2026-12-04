@@ -85,10 +85,10 @@ clusters**, the `InferenceCluster`s. The split is deliberate: the control plane
 has no GPUs and doesn't serve tokens. It schedules and composes, and the
 workload clusters do the serving.
 
-The control cluster runs Crossplane, the Modelplane composition functions (one
-per resource, each a pod Crossplane calls per reconcile), and the providers. It
-also holds every Modelplane resource and the `ProviderConfig`s the providers use
-to connect to each workload cluster, built from that cluster's kubeconfig.
+The control cluster runs Crossplane, the Modelplane composition functions (each
+a pod Crossplane calls per reconcile), and the providers. It also holds every
+Modelplane resource and the `ProviderConfig`s the providers use to connect to
+each workload cluster, built from that cluster's kubeconfig.
 
 Crossplane core drives everything. Each reconcile it calls a resource's function
 and gets back the desired resources. Core then reconciles them, applying the
@@ -99,7 +99,7 @@ state. It never reaches a provider or a cluster itself.
 flowchart TB
     subgraph control["Control cluster"]
         cp["Crossplane core"]
-        fns["Modelplane functions\n(one pod per resource)"]
+        fns["Modelplane functions\n(one pod each)"]
         prov["Providers\ngcp · aws · helm · kubernetes"]
     end
     subgraph fleet["Fleet"]
@@ -115,7 +115,7 @@ flowchart TB
 Modelplane installs a serving stack on each workload cluster: the components a
 cluster needs to serve models, providing inference-aware routing through Gateway
 API, multi-node serving, GPU binding through DRA, and observability, among others.
-The exact components evolve, but Modelplane composes and owns all of them. For
+The exact components evolve, but Modelplane composes and owns them all. For
 provisioned clusters the providers also create the cluster and its node pools
 first.
 
@@ -123,11 +123,13 @@ first.
 
 A resource composes others, which compose others, until the tree bottoms out in
 provider resources and plain Kubernetes objects. A `ModelDeployment` is the
-clearest example. Its function schedules the replicas, then composes a
-`ModelReplica` for each, and a `ModelEndpoint` for each replica that's ready to
-serve. Each `ModelReplica` function composes the serving workload onto its target
-workload cluster through provider-kubernetes: a Deployment for single-node, or,
-for multi-node, a LeaderWorkerSet or a Grove PodCliqueSet depending on the
+clearest example. Its function composes a `ModelReplica` for each replica, and a
+`ModelEndpoint` for each replica that's ready to serve. A
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}) places the
+replicas by composing a `ModelReplicaBinding` per placed replica, which records
+the replica's cluster. Each `ModelReplica` function composes the serving workload
+onto that cluster through provider-kubernetes: a Deployment for single-node,
+or, for multi-node, a LeaderWorkerSet or a Grove PodCliqueSet depending on the
 cluster's [serving stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}}).
 
 ```mermaid
@@ -146,6 +148,13 @@ flowchart TD
     md --> me2
     mr1 --> wl1
     mr2 --> wl2
+    fs["FleetScheduler"]
+    b1["ModelReplicaBinding\n(cluster A)"]
+    b2["ModelReplicaBinding\n(cluster B)"]
+    fs --> b1
+    fs --> b2
+    b1 -.-> mr1
+    b2 -.-> mr2
 ```
 
 The platform resources compose the same way. An `InferenceCluster` composes a

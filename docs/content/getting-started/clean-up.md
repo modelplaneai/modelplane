@@ -18,6 +18,15 @@ kubectl delete md --all -n ml-team --cascade=foreground
 kubectl delete ms --all -n ml-team --cascade=foreground
 ```
 
+## Delete the fleet scheduler
+
+Delete the `FleetScheduler` once the models are gone. Deleting one stops every
+replica it placed at once, without draining:
+
+```bash
+kubectl delete fleetscheduler --all
+```
+
 ## Delete the gateway
 
 Delete the gateway before its cluster. The `InferenceGateway` runs a load balancer

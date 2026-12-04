@@ -32,6 +32,10 @@ the `CapacityReservation` before applying it.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< tabs >}}
 {{< tab "Multi-node (BF16)" >}}
 {{< manifests "recipes/qwen3-coder/inference-class.yaml" >}}

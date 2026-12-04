@@ -68,9 +68,12 @@ Modelplane installs its serving stack on the cluster, including Envoy Gateway
 and llm-d. This demo registers one cluster, but Modelplane is built to manage a
 fleet of them, and the platform team can add more without changing any model.
 
-The `InferenceGateway` gives callers one address, however many clusters serve
-the models behind it. It accepts OpenAI API requests and routes each one to a
-cluster serving the model it names.
+The `InferenceGateway` gives callers one address, whatever number of clusters
+serve the models behind it. It accepts OpenAI API requests and routes each one
+to a cluster serving the model it names.
+
+The `FleetScheduler` places each model replica on a cluster. It selects every
+cluster, which here means the one.
 
 The `ml-team` namespace holds the ML team's objects, mainly the models you
 deploy in the next section.

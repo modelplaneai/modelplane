@@ -16,6 +16,8 @@ InferenceCluster
 InferenceClusters
 InferenceGateway
 InferencePool
+FleetScheduler
+FleetSchedulers
 GKECluster
 EKSCluster
 ServingStack
@@ -27,8 +29,12 @@ ModelDeployment
 ModelDeployments
 ModelEndpoint
 ModelEndpoints
+ModelPriorityClass
+ModelPriorityClasses
 ModelReplica
 ModelReplicas
+ModelReplicaBinding
+ModelReplicaBindings
 ModelService
 ModelServices
 TelemetryDestination
@@ -54,6 +60,7 @@ runtimeClassName
 imagePullSecret
 
 # Modelplane internals
+[Ss]tockouts?
 [Mm]odelplane
 modelplane\.ai
 infrastructure\.modelplane\.ai
@@ -147,6 +154,7 @@ PurgeCSS
 Webpack
 VSCode
 KEDA
+Karpenter
 Upbound
 DockerHub
 Netlify
@@ -779,6 +787,7 @@ PurgeCSS
 Webpack
 VSCode
 KEDA
+Karpenter
 Upbound
 DockerHub
 Netlify

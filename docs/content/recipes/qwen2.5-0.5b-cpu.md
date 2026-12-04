@@ -45,6 +45,10 @@ bring-your-own CPU pool, on any conformant cluster: label its nodes
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/qwen2.5-0.5b-cpu/inference-class.yaml" >}}
 
 {{< manifests "recipes/qwen2.5-0.5b-cpu/inference-cluster.yaml" >}}
