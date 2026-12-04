@@ -68,7 +68,7 @@ def _crds(filename: str) -> list[dict[str, Any]]:
 def _kai_queue(name: str, parent: str | None) -> dict[str, Any]:
     """A KAI Queue with unbounded quotas.
 
-    Modelplane's own scheduler (compose-model-deployment) already
+    Modelplane's own scheduler (compose-fleet-scheduler) already
     decides what fits on a cluster; KAI's queue is just the admission
     point its gang-scheduler requires. Quotas of -1 mean unbounded.
     """
