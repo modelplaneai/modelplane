@@ -6364,3 +6364,75 @@ def test_compose(case: Case) -> None:
     """RunFunction composes EKS cluster infrastructure."""
     got = asyncio.run(fn.FunctionRunner().RunFunction(case.req, None))
     assert _to_dict(got) == _to_dict(case.want), case.reason
+
+
+@dataclasses.dataclass
+class NodeGroupScalingCase:
+    """A case for the scaling config of a user-declared node group."""
+
+    name: str
+    reason: str
+    observed: dict[str, fnv1.Resource]
+    want: dict
+
+
+NODE_GROUP_SCALING_CASES = [
+    NodeGroupScalingCase(
+        name="BelowMinimum",
+        reason="EKS needs the desired size raised alongside the minimum when the observed size is below it.",
+        observed={
+            "nodegroup-gpu-l4": fnv1.Resource(
+                resource=resource.dict_to_struct({"status": {"atProvider": {"scalingConfig": {"desiredSize": 1}}}}),
+            ),
+        },
+        want={"forProvider": {"minSize": 6, "maxSize": 8, "desiredSize": 6}, "initProvider": {"desiredSize": 7}},
+    ),
+    NodeGroupScalingCase(
+        name="AtMinimum",
+        reason="The autoscaler controls the desired size once the observed size meets the minimum.",
+        observed={
+            "nodegroup-gpu-l4": fnv1.Resource(
+                resource=resource.dict_to_struct({"status": {"atProvider": {"scalingConfig": {"desiredSize": 6}}}}),
+            ),
+        },
+        want={"forProvider": {"minSize": 6, "maxSize": 8}, "initProvider": {"desiredSize": 7}},
+    ),
+    NodeGroupScalingCase(
+        name="FirstCreation",
+        reason="A new node group seeds its desired size from nodeCount through initProvider.",
+        observed={},
+        want={"forProvider": {"minSize": 6, "maxSize": 8}, "initProvider": {"desiredSize": 7}},
+    ),
+]
+
+
+@pytest.mark.parametrize("case", NODE_GROUP_SCALING_CASES, ids=lambda case: case.name)
+def test_node_group_scaling(case: NodeGroupScalingCase) -> None:
+    """RunFunction sets the desired size only when EKS needs it for the new minimum."""
+    req = fnv1.RunFunctionRequest(
+        observed=fnv1.State(
+            composite=_xr(
+                credentials=None,
+                node_pools=[
+                    v1alpha1.NodePool(
+                        name="gpu-l4",
+                        role="GPU",
+                        instanceType="g6.xlarge",
+                        nodeCount=7,
+                        minNodeCount=6,
+                        maxNodeCount=8,
+                        gpu=v1alpha1.Gpu(acceleratorType="nvidia-l4"),
+                    ),
+                ],
+            ),
+            resources=case.observed,
+        ),
+    )
+    got = asyncio.run(fn.FunctionRunner().RunFunction(req, None))
+    # The full-response cases cover the rest of the infrastructure. Compare
+    # only the two scaling configs here so these cases can focus on the update.
+    spec = resource.struct_to_dict(got.desired.resources["nodegroup-gpu-l4"].resource)["spec"]
+    assert {
+        "forProvider": spec["forProvider"]["scalingConfig"],
+        "initProvider": spec["initProvider"]["scalingConfig"],
+    } == case.want, case.reason
