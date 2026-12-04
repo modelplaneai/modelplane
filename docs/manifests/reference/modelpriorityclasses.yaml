@@ -1,0 +1,7 @@
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelPriorityClass
+metadata:
+  name: production
+spec:
+  value: 1000
+  description: Customer-facing models.
