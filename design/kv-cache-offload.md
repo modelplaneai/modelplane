@@ -268,13 +268,15 @@ If every member that requests disk has a `modelCacheRef` or sets an
 `UserSized` if any such member sets `ephemeral-storage`, even with a
 `modelCacheRef`, and `ModelCached` if they all rely on their model caches.
 
-The ModelDeployment sets its own `EphemeralStorageSized` with the message
-`n of m replicas sized`. Here `n` counts placed replicas that report the
-condition as `True`, and `m` is `spec.replicas`. If the deployment has no
-placements, including when reconciliation exits before scheduling, it reports
-`False` with `NoReplicasScheduled`. It reports `True` with `AllReplicasSized`
-when `n` is positive and reaches `m`. In all other cases it is `False` with
-`ReplicasNotSized`.
+At `replicas: 0`, the ModelDeployment reports `EphemeralStorageSized` as `True`
+with `NoReplicasDesired`. Otherwise the message is `n of m replicas sized`,
+where `n` counts placed replicas that report `True` and `m` is `spec.replicas`.
+The deployment reports `True` with `AllReplicasSized` when `n` reaches `m`.
+It reports `False` with `NoReplicasScheduled` if it has no placements. If a
+replica reports `EphemeralStorageUnset`, the deployment reports `False` with
+that reason and adds the member's name to the message. Otherwise it reports
+`False` with `Scheduling` if all placed replicas report `True`, or
+`WaitingForCluster` while it waits for a placed replica's sizing result.
 
 The cluster autoscaler grows a pool from a template node, which must have the
 disk too. GKE's reads local SSD ephemeral storage from the node pool. On EKS,
