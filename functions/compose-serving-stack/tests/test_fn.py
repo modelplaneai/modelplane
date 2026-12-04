@@ -2243,6 +2243,15 @@ COMPOSE_CASES = [
                                         "namespace": "kai-scheduler",
                                         "wait": True,
                                         "waitTimeout": "10m",
+                                        "values": {
+                                            "scheduler": {
+                                                "actions": {
+                                                    "preempt": {"enabled": False},
+                                                    "reclaim": {"enabled": False},
+                                                    "consolidation": {"enabled": False},
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             }
@@ -2819,6 +2828,15 @@ COMPOSE_CASES = [
                                         "namespace": "kai-scheduler",
                                         "wait": True,
                                         "waitTimeout": "10m",
+                                        "values": {
+                                            "scheduler": {
+                                                "actions": {
+                                                    "preempt": {"enabled": False},
+                                                    "reclaim": {"enabled": False},
+                                                    "consolidation": {"enabled": False},
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             }
