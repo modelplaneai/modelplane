@@ -13,6 +13,7 @@ members = [
     "compose-civo-cluster",
     "compose-coreweave-cluster",
     "compose-eks-cluster",
+    "compose-fleet-scheduler",
     "compose-gke-cluster",
     "compose-inference-class",
     "compose-inference-cluster",
@@ -367,6 +368,27 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "click", specifier = ">=8.1.0" },
+    { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
+    { name = "crossplane-models", editable = "schemas/python" },
+    { name = "grpcio", specifier = ">=1.73.1" },
+]
+
+[[package]]
+name = "compose-fleet-scheduler"
+version = "0.0.0"
+source = { editable = "functions/compose-fleet-scheduler" }
+dependencies = [
+    { name = "cel-python" },
+    { name = "click" },
+    { name = "crossplane-function-sdk-python" },
+    { name = "crossplane-models" },
+    { name = "grpcio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cel-python", specifier = ">=0.3.0" },
     { name = "click", specifier = ">=8.1.0" },
     { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
     { name = "crossplane-models", editable = "schemas/python" },

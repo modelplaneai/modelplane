@@ -55,6 +55,7 @@
         "compose-civo-cluster"
         "compose-coreweave-cluster"
         "compose-eks-cluster"
+        "compose-fleet-scheduler"
         "compose-gke-cluster"
         "compose-inference-class"
         "compose-inference-cluster"
