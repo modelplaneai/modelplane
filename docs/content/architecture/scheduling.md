@@ -1,30 +1,57 @@
 ---
 title: How it schedules
 weight: 20
-description: How Modelplane places a deployment's replicas across the fleet, and the limits of that placement.
+description: How the FleetScheduler places replicas across the fleet, which work waits or stops when GPUs run short, and the limits of that placement.
 ---
-**API:** [`modelplane.ai/v1alpha1` · ModelDeployment]({{< ref "/reference/modeldeployments" >}})
+**API:** [`modelplane.ai/v1alpha1` · FleetScheduler]({{< ref "/reference/fleetschedulers" >}}) · [`ModelReplicaBinding`]({{< ref "/reference/modelreplicabindings" >}}) · [`ModelReplica`]({{< ref "/reference/modelreplicas" >}})
 <!-- vale write-good.Passive = NO -->
 When an ML team creates a [ModelDeployment]({{< ref "/models/model-deployment.md" >}}),
-the fleet scheduler picks the cluster each replica runs on and the node pool
-each engine uses. Platform teams don't drive it directly, but what they
-publish, the clusters, their labels, and each pool's
-[InferenceClass]({{< ref "/platform/inference-class.md" >}}), is exactly what the
-scheduler matches against. This page explains how it places work and where it
-deliberately stops short, so you can reason about why a deployment landed where it
-did.
+a [FleetScheduler]({{< ref "/platform/fleet-scheduler.md" >}}) picks the cluster
+each replica runs on and the node pool each engine uses. When the fleet has more
+work than GPUs, it also decides which work waits, and which stops to make room.
+Platform teams don't drive it replica by replica, but what they publish, the
+clusters, their labels, each pool's
+[InferenceClass]({{< ref "/platform/inference-class.md" >}}) and the
+[ModelPriorityClasses]({{< ref "/platform/model-priority-class.md" >}}), is
+exactly what it matches and orders against. This page explains how it places
+work and where it deliberately stops short, so you can reason about why a
+deployment landed where it did, or why it's waiting.
 
-## A pure function of observed state
+## One scheduler places the whole fleet
 
-The scheduler recomputes the whole placement from scratch on every reconcile. It
-reads the deployment, every `InferenceCluster` with its published capacity, and
-every existing `ModelReplica`, and returns a placement. Given the same inputs it
-returns the same placement, so it's safe to run continuously.
+A FleetScheduler plans every `ModelReplica` it selects in one pass, from every
+`InferenceCluster` it selects with its published capacity, and the
+`ModelPriorityClass` values. It records each decision in a `ModelReplicaBinding`
+with the replica's name, which either places the replica on a cluster or says
+why it waits. Deployments create replicas unplaced, and each runs on the cluster
+its binding names.
 
-The key consequence is stability. Existing replicas are *inputs*, not decisions.
-The scheduler never moves a replica to improve the global picture, even if a
-better cluster appears later. This keeps placement from churning underneath a
-running deployment.
+Crossplane never reconciles one composite resource concurrently, so the
+FleetScheduler is the only writer of placements, and each pass starts from the
+bindings the last one composed. Deployments don't compete for the same free
+GPUs, and waiting work runs in priority order rather than whichever reconcile
+ran first.
+
+A pass first keeps every placed replica where it runs. The scheduler never
+moves a replica to improve the global picture, even if a better cluster appears
+later, so placement doesn't churn underneath a running deployment. A placed
+replica leaves its cluster only when:
+
+- its cluster is deleted, or no longer matches the replica's `clusterSelector`
+  or the scheduler's, or no longer has the cache storage a `ModelCache` needs
+- its cluster gains a `NoExecute` taint the replica doesn't tolerate
+- no pool on its cluster satisfies a member's `nodeSelector`
+- its namespace leaves the scheduler's `namespaceSelector`
+- its pods haven't all bound within the
+  [placement timeout](#placement-timeout)
+- it's [preempted](#preemption) for a more important replica
+
+The pass then places the waiting replicas one at a time. It takes the highest
+priority first, then the oldest, then by namespace and name. Among the clusters
+a replica fits, it takes the one hosting the fewest of its deployment's
+replicas, then the first by name, so it spreads before it packs. Only a Ready
+cluster whose gateway has an address takes new replicas, though a degraded
+cluster keeps the replicas it has.
 
 ## Two-level matching
 
@@ -44,8 +71,9 @@ against what the platform team published.
 
 The CEL is the same expression an ML engineer would write in a DRA
 `ResourceClaim`, evaluated against the devices the `InferenceClass` declares. The
-keys a platform team puts on a class are the contract: a `nodeSelector` matches a
-pool only if the class publishes the attributes and capacity it asks for.
+keys a platform team puts on a class are a contract with ML teams. A
+`nodeSelector` matches a pool only if the class publishes the attributes and
+capacity it asks for.
 
 ## Co-scheduling and pools
 
@@ -56,11 +84,12 @@ satisfies them all.
 
 It works this way because a gang's members coordinate over their pool's
 interconnect fabric, and the scheduler can't reason about fabric. Pool identity
-is the finest grain it has. An engine split across pools risks landing its
-members on different fabrics. The collective then never forms, and the gang hangs
-with no clear error. To avoid that, the scheduler never splits an engine: an engine that no
-single pool satisfies isn't scheduled on that cluster. Different engines of the same replica
-can use different pools, but all on the same cluster.
+is the finest grain it has. An engine split across pools risks placing its
+members on different fabrics. The collective then never forms, and the gang
+stops responding with no clear error. To avoid that, the scheduler never splits
+an engine. It doesn't schedule an engine on a cluster unless one pool satisfies
+the whole engine. Different engines of the same replica can use different pools,
+but all on the same cluster.
 
 ```mermaid
 graph TD
@@ -91,8 +120,8 @@ claiming the devices its `nodeSelector` resolves:
 pods = copies × (1 for a Standalone or Leader, or worker.nodes for a Worker)
 ```
 
-The cluster's scheduler is free to bind a gang's pods to one node, so the
-scheduler lets them share a node like any other pods.
+The cluster's scheduler is free to bind a gang's pods to one node, and the
+FleetScheduler lets them share a node like any other pods.
 
 A cluster agent, which the serving stack installs on every `InferenceCluster`,
 reports how many of each pool's nodes have each number of free devices. The
@@ -136,36 +165,145 @@ it can have starts empty. A pod that claims any device takes a whole one.
 ## Pinning placement to a pool
 
 The scheduler's pool choice is enforced, not advisory. Each scheduled pod has a
-Kubernetes `nodeSelector` on the `modelplane.ai/pool` node label, so it can only
-land on the pool the scheduler chose. Without it, the cluster's scheduler could
-place a pod on any pool whose devices match its DRA claim, and the fleet's
-per-pool accounting would drift from where pods actually run.
+Kubernetes `nodeSelector` on the `modelplane.ai/pool` node label, which limits
+it to the pool the scheduler chose. Without it, the cluster's scheduler could
+place a pod on any pool whose devices match its DRA claim, and the accounting of
+each pool would drift from where pods actually run.
 
 Modelplane labels the nodes of every pool it provisions. On a BYO
 (`source: Existing`) cluster it doesn't provision the nodes, so the operator must
 label each pool's nodes `modelplane.ai/pool=<nodePools[].name>` themselves, or
 worker pods for that pool stay `Pending`.
 
-## Scaling, retention, and re-placement
+## Waiting replicas
 
-Scheduling runs in two phases each reconcile:
+A replica that fits no cluster waits. Its `ModelReplica` exists as soon as the
+deployment's `spec.replicas` includes it, and the scheduler gives it a binding,
+but nothing runs for it on any cluster. It counts in the deployment's
+`status.replicas.total` and `status.replicas.waiting`. It keeps its name and
+creation time, and with them its place in the order, when it's placed again.
 
-<!-- vale write-good.TooWordy = NO -->
-- **Retain.** Each existing replica keeps its cluster if the cluster still exists
-  and every member's pinned pool still matches its (possibly edited)
-  `nodeSelector`. A degraded cluster, one that's not Ready or has no gateway
-  address, is still retained; transient outages surface through the deployment's
-  conditions, not re-placement.
-- **Fill.** If the deployment specifies more replicas than were retained, the
-  shortfall is placed one at a time, each onto the eligible cluster hosting the
-  fewest of this deployment's replicas, spreading before packing. If it
-  specifies fewer, the highest-index replicas are dropped first.
-<!-- vale write-good.TooWordy = YES -->
+A replica's `Scheduled` condition says whether it has a cluster, or why it
+doesn't:
 
-A replica never changes cluster. If its cluster is deleted, the replica stops
-being emitted, Crossplane garbage-collects it, and the fill phase creates a new
-replica elsewhere. Moving is always delete-plus-create, mirroring how Kubernetes
-treats a pod whose node is gone.
+| Status | Reason | The replica |
+|---|---|---|
+| False | `NoFleetScheduler` | Has no binding, because no FleetScheduler selects its namespace |
+| False | `NoMatchingCluster` | Can run on no Ready cluster, even an empty one, given its selector, tolerations, devices and cache |
+| False | `InsufficientCapacity` | Matches clusters, but none has room, and preempting lower-priority replicas wouldn't make enough, or its class never preempts |
+| False | `Queued` | Would fit the room clusters have, but replicas ahead of it in the order take that room first |
+| False | `PriorityClassNotFound` | Uses a `ModelPriorityClass` that doesn't exist |
+| False | `PriorityClassInvalid` | Uses a `ModelPriorityClass` that doesn't match its schema |
+| False | `ReplicaInvalid` | Doesn't match its schema, or has a `nodeSelector` that doesn't compile |
+| True | `Scheduled` | Has a cluster |
+| True | `Preempting` | Has a cluster, and keeps room on its victims' nodes until all its pods have bound |
+| True | `Draining` | Has a cluster, and is leaving it. The condition's message says why |
+| True | `PlacementFrozen` | Has a cluster, but the scheduler can't reconsider it: the replica doesn't match its schema or has a `nodeSelector` that doesn't compile, or its class or cluster doesn't match its schema. The condition's message says which |
+
+A deployment's `ReplicasScheduled` condition is False while any replica waits,
+with the reason its oldest waiting replica gives. A waiting replica's
+`ModelAccepted`, `ModelServing` and `ModelReady` conditions are False, and the
+deployment creates no `ModelEndpoint` for it.
+
+## Preemption
+
+When a replica fits no cluster, the scheduler looks for replicas of strictly
+lower priority on one cluster whose GPUs would make room. It takes the lowest
+priority first, then the most recently placed, and spares any replica it can
+and still fit. Among clusters, it prefers the one whose victims have the lowest
+priority, then the fewest victims. Replicas of equal priority never preempt each
+other, a replica that's already draining isn't a candidate, and a replica whose
+[class]({{< ref "/platform/model-priority-class.md#wait-instead-of-preempting" >}})
+sets `preemptionPolicy: Never` preempts nothing.
+
+The preempting replica gets its cluster at once, with a hold on the room it
+needs on the victims' nodes. Every pass charges the hold against those nodes
+until the preemptor's pods have all bound, so no other replica takes the room.
+The victims drain while the preemptor's pods wait. When the victims' pods go,
+the preemptor's are the highest-priority pending pods on the cluster, and the
+cluster binds them to the freed GPUs first. Here a `production` replica
+preempts a `dev` one on a cluster whose four GPUs are full:
+
+```console
+$ kubectl get modelreplicas -A
+NAMESPACE   NAME                  CLUSTER       CLASS        SCHEDULED    SERVING   SYNCED   READY   COMPOSITION                   AGE
+ml-team     qwen3-8b-e3ea5        eks-us-east   production   Scheduled    True      True     True    modelreplicas.modelplane.ai   46m
+ml-team     qwen3-8b-ccd11        eks-us-east   production   Scheduled    True      True     True    modelreplicas.modelplane.ai   46m
+ml-team     qwen3-8b-0533c        eks-us-east   production   Preempting   False     True     False   modelreplicas.modelplane.ai   9s
+research    qwen3-8b-eval-49bc1   eks-us-east   dev          Scheduled    True      True     True    modelreplicas.modelplane.ai   38m
+research    qwen3-8b-eval-d23b3   eks-us-east   dev          Draining     True      True     True    modelreplicas.modelplane.ai   38m
+```
+
+The preemptor reports `Preempting` until all its pods have bound, and then
+`Scheduled`. The victim's binding records the replica it drains for, which can
+be in another namespace.
+
+## Draining
+
+A replica that leaves a cluster that still exists drains first, whether it's
+preempted or its cluster no longer suits it. Its deployment withdraws its
+`ModelEndpoint` as soon as its binding has a drain, and the gateway sends it no
+more requests. After the FleetScheduler's drain period, 60 seconds by default,
+the scheduler returns it to waiting and its workload on the cluster is deleted:
+
+```console
+$ kubectl get modelreplicas -n research
+NAME                  CLUSTER       CLASS   SCHEDULED              SERVING   SYNCED   READY   COMPOSITION                   AGE
+qwen3-8b-eval-49bc1   eks-us-east   dev     Scheduled              True      True     True    modelreplicas.modelplane.ai   39m
+qwen3-8b-eval-d23b3                 dev     InsufficientCapacity   False     True     False   modelreplicas.modelplane.ai   39m
+```
+
+If the preemptor's pods all bind, or it leaves the cluster, before its victims
+finish draining, they keep their placements and their endpoints return. Once a
+victim is waiting, the scheduler places it again like any other waiting
+replica, and its model loads from scratch.
+
+Not every move drains. A replica waits at once if its cluster is deleted, or if
+its pods never all bound, since it isn't serving. If a template change means
+its pools no longer meet its needs but others on the cluster could, the
+scheduler places it again at once, because its pods restart anyway. A replica
+whose namespace leaves the scheduler's selector drains, then loses its binding
+and stops.
+
+## Placement timeout
+
+The cluster's scheduler can bind pods differently than the plan predicted, and a
+pool may fail to grow. A placed replica whose pods haven't all bound within the
+FleetScheduler's `placement.timeoutSeconds`, 15 minutes by default, goes back to
+waiting, keeping its place in the order, and the scheduler places it again, on
+another cluster if one has room. The clock starts at the placement, and restarts
+when a pod that had bound loses its node. A replica that preempted others starts
+it when its victims' drain ends, because its pods can't bind until the victims
+stop. The timeout should cover the victims' termination grace period.
+
+The timeout acts only on what the cluster agent reports. A replica on a pool the
+agent doesn't observe is left alone.
+
+A replica moves by going back to waiting and being placed again, so it keeps its
+name. Modelplane deletes what it composed on the cluster it left, and names what
+it composes on its next cluster afresh, so a replica placed back on a cluster it
+just left doesn't collide with its own objects still being deleted.
+
+## Stockouts
+
+A pool can grow while it has fewer nodes than it may have, so the scheduler
+counts that room as capacity. When a cloud has no more of the instance type a
+pool uses, the cluster autoscaler can't add a node. The cluster agent reports
+that, and the `InferenceCluster` sets `scaleUpBlocked` on the pool in its
+status. The scheduler then counts only the nodes the pool has. A replica that
+needs a new node then preempts lower-priority replicas where it can, and waits
+with `InsufficientCapacity` where it can't. It doesn't sit Pending for a node
+that never arrives. A replica already placed on a node that never arrives goes
+back to waiting when its placement times out.
+
+The agent holds a pool blocked for 10 minutes after the autoscaler last said it
+couldn't add a node, unless the autoscaler adds one meanwhile. Without the hold,
+the pool would look free again once the pod that found the stockout was gone.
+The hold is the agent's `--scale-up-block-hold` flag, and its 10 minute default
+is twice the default 5 minute backoff the autoscaler applies after a failed
+scale-up. The agent reads only events from the cluster autoscaler, so a BYO
+cluster that another autoscaler grows, such as Karpenter, never reports a
+stockout, and the scheduler goes on counting that pool's room to grow.
 
 ## Known limitations
 
@@ -177,20 +315,43 @@ and has these limits:
   scheduler has no concept of fabric, it refuses to split a gang across pools at
   all. That forecloses a legitimate case, GPU workers on one pool and a no-GPU
   coordinator on another within the same fabric, until fabric-aware placement
-  lands.
-- **A wrong prediction can leave a replica Pending.** The scheduler assumes each
-  pod binds to the node with the most of its claimed devices free, and the
-  cluster's scheduler may bind pods of different sizes differently. A replica
-  left without room for its pods waits in Pending until devices free up, and its
-  `ModelPodsScheduled` condition says why. The scheduler doesn't move it to
-  another cluster.
-- **A pool looks fuller than it is while its agent is down.** If the cluster agent stops
-  reporting, the `InferenceCluster` keeps publishing what it last saw. The
-  scheduler goes on charging every replica it places on the pool, and GPUs that
-  replicas free still count as taken, until the agent reports again.
+  exists.
+- **A wrong prediction can leave a replica Pending for a while.** The scheduler
+  assumes each pod binds to the node with the most of its claimed devices free,
+  and the cluster's scheduler may bind pods of different sizes differently. A
+  replica without room for its pods is Pending until devices free up or the
+  [placement timeout](#placement-timeout) moves it. Its `ModelPodsScheduled`
+  condition says why.
+- **A preemption can free less than planned.** Modelplane assumes it's the only
+  user of a cluster's GPUs. If another workload uses some, the preempting
+  replica waits until its placement times out.
+- **Priority ranks work and doesn't cap it.** While demand exceeds supply,
+  lower-priority work can wait for as long as more important work uses the GPUs,
+  and Modelplane doesn't cap what a namespace or class claims.
+- **A change can take seconds to reach the scheduler.** Crossplane rate limits
+  the watch events that reconcile each composite resource, to about one a second
+  after a burst of 100. During a rollout a FleetScheduler exceeds that, and
+  Crossplane drops its watch events and sets its `Responsive` condition False
+  with the reason `WatchCircuitOpen`. That's expected. Crossplane doesn't drop
+  the delay a function sets before it runs again, so while any replica waits,
+  holds room or drains, the scheduler asks to run again within 10 seconds. With
+  nothing in motion and the circuit open, Crossplane still admits one watch
+  event every 30 seconds.
+- **One scheduler binds about 1,400 replicas.** Crossplane reads at most 4 MiB
+  back from a function, which holds about that many bindings. Crossplane
+  applies every composed resource on every pass, one at a time, so at a few
+  hundred replicas a pass takes seconds. Split a larger fleet across
+  FleetSchedulers that select different clusters and namespaces.
+- **Scaling down doesn't drain.** A deployment that scales down removes the
+  replica and its endpoint together, without a drain period.
+- **A pool looks fuller than it should while its agent is down.** If the
+  cluster agent stops reporting, the `InferenceCluster` keeps publishing what it
+  last saw. The scheduler goes on charging every replica it places on the pool,
+  and GPUs that replicas free still count as taken, until the agent reports
+  again.
 - **Modelplane doesn't request CPU or memory for engines.** Unless a deployment
   sets requests on its engine containers, replicas that share a node compete for
-  both, and Kubernetes evicts them first under memory pressure.
+  both. Kubernetes evicts them first under memory pressure.
 - **A rollout can need room for a new pod.** An engine that runs as a Deployment
   of fewer than four copies starts each new pod before it stops an old one. On a
   full pool that can't grow, the rollout stalls with the old pods still serving.

@@ -1,0 +1,11 @@
+# A FleetScheduler whose namespaceSelector matches no namespace places nothing.
+# Its replicas drain and lose their bindings, and then it can be deleted.
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec:
+  namespaceSelector:
+    matchLabels:
+      # No namespace has this label.
+      retired: "true"

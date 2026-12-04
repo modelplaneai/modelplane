@@ -34,10 +34,13 @@ concepts:
   InferenceCluster: /platform/inference-cluster
   MetricMapping: /platform/telemetry
   TelemetryDestination: /platform/telemetry
+  FleetScheduler: /platform/fleet-scheduler
+  ModelPriorityClass: /platform/model-priority-class
   ModelDeployment: /models/model-deployment
   ModelService: /models/model-service
   ModelCache: /models/model-cache
   ModelEndpoint: /models/model-endpoint
+  ModelReplicaBinding: /platform/fleet-scheduler
 
 # Curated set of embedded objects promoted to their own named section on the
 # resource page (Kubernetes API-reference style). A field is promoted when the
