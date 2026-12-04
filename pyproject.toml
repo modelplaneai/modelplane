@@ -88,6 +88,8 @@ allow-star-arg-any = true
 "!{**/tests/**,e2e/**}" = ["PT"]
 # fn.py uses gRPC's required PascalCase method name.
 "functions/*/function/fn.py" = ["N802"]
+# placed.py's models extend generated ones, so their fields keep the KRM names.
+"functions/compose-model-replica/function/placed.py" = ["N815"]
 # The docs manifest validator is a CLI script; print is its output.
 "docs/utils/validate/**" = ["T201"]
 # The checkers are CLI scripts; print is their output.
