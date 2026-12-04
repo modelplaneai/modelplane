@@ -275,9 +275,10 @@ The deployment reports `True` with `AllReplicasSized` when `n` reaches `m`.
 It reports `False` with `NoReplicasScheduled` if it has no placements. If a
 replica reports `EphemeralStorageUnset`, the deployment reports `False` with
 that reason and adds the member's name to the message. Otherwise it reports
-`False` with `Scheduling` if all placed replicas report `True`. A placed
-replica that reports `WaitingForCluster` passes that reason up. One with no
-condition yet, or `Unknown`, gives `ModelStarting`, as `ReplicasReady` does.
+`False` with `Scheduling` if all placed replicas report `True`. Otherwise it
+reports `WaitingForCluster` if any placed replica reports it, and
+`ModelStarting` if not, as `ReplicasReady` does for a replica with no condition
+yet.
 
 The cluster autoscaler grows a pool from a template node, which must have the
 disk too. GKE's reads local SSD ephemeral storage from the node pool. On EKS,
