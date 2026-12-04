@@ -73,8 +73,16 @@ spec:
       pathPrefix: _output/functions/compose-model-endpoint
   - source: Tarball
     tarball:
+      name: compose-model-priority-class
+      pathPrefix: _output/functions/compose-model-priority-class
+  - source: Tarball
+    tarball:
       name: compose-model-replica
       pathPrefix: _output/functions/compose-model-replica
+  - source: Tarball
+    tarball:
+      name: compose-model-replica-binding
+      pathPrefix: _output/functions/compose-model-replica-binding
   - source: Tarball
     tarball:
       name: compose-model-route
