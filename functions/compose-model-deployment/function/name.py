@@ -14,76 +14,44 @@
 
 """Derive the identifiers a ModelDeployment uses for its replicas.
 
-One place owns every name a replica's resources are known by, so the
-composed ModelReplica, its ModelEndpoint, and the backend workloads all
-agree. Two kinds of identifier live here:
+A replica is identified by its deployment and an index that's unique within
+the deployment, so it keeps its names when it moves between clusters, or waits
+for one. Two kinds of identifier live here:
 
 * Object names (replica): the metadata.name of a replica's ModelReplica and
-  ModelEndpoint - a stable, opaque handle of at most 63 characters. It keeps
-  the deployment name's dots, so it's a DNS-1123 subdomain rather than a
-  label. The replica name is also the per-placement routing key baked into
-  the endpoint URL, so both the replica and the endpoint must derive it
-  identically.
+  ModelEndpoint. The ModelReplicaBinding that places it has the same name.
 * Desired-resource keys (replica_key/endpoint_key): function-local handles into
   the desired-resources map. Not Kubernetes names, so they need no DNS-safety -
-  they only have to be distinct per co-located replica and deterministic from
-  observed state.
+  they only have to be distinct per replica and deterministic from observed
+  state.
 """
 
-import hashlib
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from function import scheduling
-
-# Name length limit and hash suffix length for opaque child names, matching
-# crossplane's resource.child_name.
-_NAME_MAX = 63
-_HASH_LEN = 5
+_REPLICA_KEY_PREFIX = "replica-"
 
 
-def opaque_name(visible: str, *discriminators: str) -> str:
-    """A name of at most 63 characters that reads as visible-<hash>.
+def replica(deployment_name: str, index: int) -> str:
+    """The name of a replica's ModelReplica and ModelEndpoint.
 
-    Like crossplane's resource.child_name, but the discriminators are folded
-    into the hash WITHOUT appearing in the readable prefix. child_name joins all
-    of its parts into both the prefix and the hashed value, so it can't hide a
-    part; we hash the visible name plus the discriminators together, then keep
-    only the visible name in the prefix. The hash makes co-located replicas
-    distinct and stable; identity lives in labels, not the name (like a Pod's
-    name doesn't encode its node).
-
-    A truncated prefix drops a trailing '.' as well as a '-', since a
-    subdomain can't have a '.' next to a '-'.
+    The index follows the last dash, so no two deployments' replicas share a
+    name. The ModelDeployment XRD caps a deployment's name so this is at most
+    63 characters, the most Crossplane allows a composite resource such as a
+    ModelReplica.
     """
-    full = "-".join((visible, *discriminators))
-    h = hashlib.sha256(full.encode()).hexdigest()[:_HASH_LEN]
-    max_prefix = _NAME_MAX - _HASH_LEN - 1
-    prefix = visible[:max_prefix].rstrip("-.")
-    return f"{prefix}-{h}"
+    return f"{deployment_name}-{index}"
 
 
-def replica(deployment_name: str, candidate: "scheduling.Candidate") -> str:
-    """The opaque name, of at most 63 characters, for a replica's resources.
-
-    Hashed from (deployment, cluster, index) so co-located replicas get distinct
-    names. Cluster and index are not exposed in the readable prefix - identity
-    lives in labels, the name is just a stable handle (matching Crossplane's
-    opaque-name convention, and how a Pod's name doesn't encode its node).
-    """
-    return opaque_name(deployment_name, candidate.name, str(candidate.index))
+def replica_key(index: int) -> str:
+    """Function-local desired-resource handle for a replica."""
+    return f"{_REPLICA_KEY_PREFIX}{index}"
 
 
-def replica_key(candidate: "scheduling.Candidate") -> str:
-    """Function-local desired-resource handle for a replica's (cluster, index).
-
-    Distinct per co-located replica so two replicas on one cluster don't share a
-    desired-resource slot. Deterministic from observed state, so a replica
-    placed this reconcile maps back to the same handle once observed.
-    """
-    return f"replica-{candidate.name}-{candidate.index}"
-
-
-def endpoint_key(candidate: "scheduling.Candidate") -> str:
+def endpoint_key(index: int) -> str:
     """Function-local desired-resource handle for a replica's ModelEndpoint."""
-    return f"endpoint-{candidate.name}-{candidate.index}"
+    return f"endpoint-{index}"
+
+
+def replica_index(key: str) -> int | None:
+    """The index of the replica composed under key, or None if key isn't a replica's."""
+    if not key.startswith(_REPLICA_KEY_PREFIX):
+        return None
+    return int(key.removeprefix(_REPLICA_KEY_PREFIX))
