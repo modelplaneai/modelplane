@@ -1,0 +1,135 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: fleetschedulers.modelplane.ai
+spec:
+  group: modelplane.ai
+  names:
+    categories: [crossplane, modelplane, platform]
+    kind: FleetScheduler
+    plural: fleetschedulers
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    additionalPrinterColumns:
+    - name: PLACED
+      type: integer
+      description: How many replicas have a placement, including those draining.
+      jsonPath: .status.replicas.placed
+    - name: WAITING
+      type: integer
+      description: How many replicas are waiting for a placement.
+      jsonPath: .status.replicas.waiting
+    - name: DRAINING
+      type: integer
+      description: How many replicas are draining before they stop.
+      jsonPath: .status.replicas.draining
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        description: >-
+          A FleetScheduler places the ModelReplicas of the namespaces it
+          selects onto the InferenceClusters it selects, in one order by
+          priority, preempting less important replicas to make room for more
+          important ones. It records each decision in a ModelReplicaBinding. A
+          fleet normally has one. Two FleetSchedulers that select the same
+          clusters race for their capacity, so don't configure that. A
+          FleetScheduler can't be deleted while it places replicas, because
+          deleting its bindings would stop them without draining. To delete
+          one, first set a namespaceSelector no namespace matches, so its
+          replicas drain and lose their bindings. Crossplane retries a delete
+          refused meanwhile once they have.
+        properties:
+          spec:
+            type: object
+            properties:
+              clusterSelector:
+                type: object
+                description: >-
+                  Labels of the InferenceClusters the scheduler places onto.
+                  Omitted or empty, it selects every cluster.
+                properties:
+                  matchLabels:
+                    type: object
+                    additionalProperties:
+                      type: string
+                      maxLength: 63
+                    maxProperties: 16
+              namespaceSelector:
+                type: object
+                description: >-
+                  Labels of the namespaces whose ModelReplicas the scheduler
+                  places. Omitted or empty, it selects every namespace. A
+                  replica in a namespace that leaves the selector drains, then
+                  loses its binding.
+                properties:
+                  matchLabels:
+                    type: object
+                    additionalProperties:
+                      type: string
+                      maxLength: 63
+                    maxProperties: 16
+              placement:
+                type: object
+                default: {}
+                description: How the scheduler checks the placements it makes.
+                properties:
+                  timeoutSeconds:
+                    type: integer
+                    format: int32
+                    default: 900
+                    minimum: 60
+                    maximum: 7200
+                    description: >-
+                      How long a placed replica's pods have to all bind to
+                      nodes. A replica whose pods haven't by then goes back to
+                      waiting, keeping its place in the order. The clock starts
+                      at the placement, or when the replica's pods last lost a
+                      node. For a replica that preempted others it starts when
+                      they finish draining, so it should cover their pods'
+                      termination grace period. A longer timeout leaves a pool
+                      time to add a node, and a shorter one moves a collided
+                      replica sooner.
+              drain:
+                type: object
+                default: {}
+                description: How the scheduler stops a replica that is serving.
+                properties:
+                  periodSeconds:
+                    type: integer
+                    format: int32
+                    default: 60
+                    minimum: 0
+                    maximum: 3600
+                    description: >-
+                      How long routing has to stop sending a replica requests
+                      before the scheduler returns it to waiting and its pods
+                      stop. It starts when the scheduler marks the replica's
+                      binding draining, which is when its deployment withdraws
+                      the replica's ModelEndpoint.
+          status:
+            type: object
+            properties:
+              replicas:
+                type: object
+                description: How many of the selected replicas are in each state.
+                properties:
+                  placed:
+                    type: integer
+                    description: >-
+                      How many replicas have a placement, including those
+                      draining.
+                  waiting:
+                    type: integer
+                    description: How many replicas have no placement.
+                  draining:
+                    type: integer
+                    description: >-
+                      How many placed replicas are draining before they stop.
+              conditions:
+                type: array
+                items:
+                  type: object
