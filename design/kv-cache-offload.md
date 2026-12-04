@@ -276,7 +276,7 @@ It reports `False` with `NoReplicasScheduled` if it has no placements. If a
 replica reports `EphemeralStorageUnset`, the deployment reports `False` with
 that reason and adds the member's name to the message. Otherwise it reports
 `False` with `Scheduling` if all placed replicas report `True`. Otherwise it
-reports `WaitingForCluster` if any placed replica reports it, and
+reports `False` with `WaitingForCluster` if any placed replica reports it, and
 `ModelStarting` if not, as `ReplicasReady` does for a replica with no condition
 yet.
 
