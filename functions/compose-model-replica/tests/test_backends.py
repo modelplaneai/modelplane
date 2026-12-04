@@ -669,7 +669,11 @@ def _pod_clique_set(*, name: str, cliques: list[dict]) -> dict:
                 "manifest": {
                     "apiVersion": "grove.io/v1alpha1",
                     "kind": "PodCliqueSet",
-                    "metadata": {"name": name, "namespace": "mp-ml-team-51733"},
+                    "metadata": {
+                        "name": name,
+                        "namespace": "mp-ml-team-51733",
+                        "labels": {"kai.scheduler/preemptibility": "non-preemptible"},
+                    },
                     "spec": {
                         "replicas": 1,
                         "template": {
@@ -2045,8 +2049,9 @@ BUILD_CASES = [
     BuildCase(
         name="GroveGang",
         reason=(
-            "A Leader/Worker engine on Grove composes a PodCliqueSet with its members' commands verbatim, an observed "
-            "scaling group, and a claim template for each member."
+            "A Leader/Worker engine on Grove composes a PodCliqueSet, labelled with its cliques for KAI's modelplane "
+            "queue and as non-preemptible, with its members' commands verbatim, an observed scaling group, and a claim "
+            "template for each member."
         ),
         backend=grove.GroveBackend(),
         replica=_replica(
@@ -2143,6 +2148,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2211,6 +2217,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2382,6 +2389,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2455,6 +2463,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2616,6 +2625,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2685,6 +2695,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -2853,6 +2864,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -2925,6 +2937,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3096,6 +3109,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "annotations": {"example.com/config": "leader"},
@@ -3166,6 +3180,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "annotations": {"example.com/config": "worker"},
                         "spec": {
@@ -3318,6 +3333,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3379,6 +3395,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3539,6 +3556,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3607,6 +3625,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -3758,6 +3777,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -3857,6 +3877,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -4046,6 +4067,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -4150,6 +4172,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -4345,6 +4368,7 @@ BUILD_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -4449,6 +4473,7 @@ BUILD_CASES = [
                             "modelplane.ai/engine": "main",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -6977,6 +7002,7 @@ APPLY_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                         },
                         "spec": {
@@ -7045,6 +7071,7 @@ APPLY_CASES = [
                             "modelplane.ai/engine": "decode",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",
@@ -7292,6 +7319,7 @@ APPLY_CASES = [
                             "modelplane.ai/role": "Leader",
                             "modelplane.ai/serving": "r",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                             "modelplane.ai/clique-role": "leader",
                             "llm-d.ai/role": "decode",
                         },
@@ -7363,6 +7391,7 @@ APPLY_CASES = [
                             "modelplane.ai/engine": "decode",
                             "modelplane.ai/role": "Worker",
                             "kai.scheduler/queue": "modelplane",
+                            "kai.scheduler/preemptibility": "non-preemptible",
                         },
                         "spec": {
                             "roleName": "worker",

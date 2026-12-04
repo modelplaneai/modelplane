@@ -422,6 +422,17 @@ GROVE_SCHEDULER_NAME = "kai-scheduler"
 GROVE_QUEUE_LABEL = "kai.scheduler/queue"
 GROVE_QUEUE = "modelplane"
 
+# KAI never reads a PriorityClass's preemptionPolicy. It preempts a gang for a
+# higher-priority gang in the same queue unless the gang is non-preemptible,
+# and takes one below priority 100 as preemptible unless told otherwise. Every
+# Modelplane gang shares one queue, and which replicas stop is the fleet's
+# decision, so every gang is labelled non-preemptible. Grove's KAI backend,
+# which builds each gang's PodGroup in place of KAI's pod grouper, ignores the
+# label before ai-dynamo/grove#992, so compose-serving-stack also turns off
+# every KAI action that evicts.
+GROVE_PREEMPTIBILITY_LABEL = "kai.scheduler/preemptibility"
+GROVE_NON_PREEMPTIBLE = "non-preemptible"
+
 
 # Response resource keys. A replica's HTTPRoute keeps a stable key; each engine's
 # workload gets a key scoped by its backend and engine, and each member's claim

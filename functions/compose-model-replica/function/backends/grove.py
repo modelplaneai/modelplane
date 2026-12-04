@@ -146,6 +146,7 @@ class GroveBackend:
                 {
                     base.LABEL_SERVING: serving_label,
                     base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE,
+                    base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE,
                     _LABEL_CLIQUE_ROLE: "leader",
                 },
                 replica=replica,
@@ -169,7 +170,15 @@ class GroveBackend:
         # stable DNS name until it's listening.
         worker_clique = {
             "name": base.GROVE_WORKER_CLIQUE,
-            **base.pod_metadata(worker, {base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE}, replica=replica, engine=engine),
+            **base.pod_metadata(
+                worker,
+                {
+                    base.GROVE_QUEUE_LABEL: base.GROVE_QUEUE,
+                    base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE,
+                },
+                replica=replica,
+                engine=engine,
+            ),
             "spec": {
                 "roleName": base.GROVE_WORKER_CLIQUE,
                 "replicas": worker_replicas,
@@ -186,11 +195,18 @@ class GroveBackend:
         # terminationDelay. A copy is still all-or-nothing through its cliques'
         # own minAvailable. Fields the defaulting webhook would fill in are set
         # explicitly so provider-kubernetes doesn't fight it on every reconcile.
+        # The gang's preemptibility is read off the PodCliqueSet, by KAI's pod
+        # grouper, and by Grove's KAI backend once it includes grove#992 (see
+        # GROVE_PREEMPTIBILITY_LABEL).
         copies = int(engine.copies or 1)
         pod_clique_set = {
             "apiVersion": "grove.io/v1alpha1",
             "kind": "PodCliqueSet",
-            "metadata": {"name": name, "namespace": base.remote_namespace(replica)},
+            "metadata": {
+                "name": name,
+                "namespace": base.remote_namespace(replica),
+                "labels": {base.GROVE_PREEMPTIBILITY_LABEL: base.GROVE_NON_PREEMPTIBLE},
+            },
             "spec": {
                 "replicas": 1,
                 "template": {
