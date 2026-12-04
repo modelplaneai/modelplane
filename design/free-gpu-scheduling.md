@@ -160,6 +160,12 @@ which on a full pool that can't grow may be never. Its ModelDeployment reports
 it not ready, and its `ModelPodsScheduled` condition gives the cluster
 scheduler's reason.
 
+> [!NOTE]
+> [Scheduling a fleet with more work than GPUs](./fleet-scheduling.md) changes
+> this. One FleetScheduler places every replica, so deployments no longer place
+> onto a pool at the same moment. A replica whose pods don't all bind within a
+> timeout goes back to waiting rather than staying Pending.
+
 ## Future improvements
 
 If mispredictions turn out to be common, I'd revisit how the fleet scheduler
