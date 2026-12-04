@@ -290,7 +290,7 @@ item.
 
 Every function has tests under `functions/<name>/tests/`, run with
 [pytest](https://docs.pytest.org/). `test_fn.py` tests the function as a whole.
-A module with logic of its own, such as `compose-model-deployment`'s scheduler,
+A module with logic of its own, such as `compose-fleet-scheduler`'s planner,
 can have its own `test_<module>.py` too.
 
 The canonical form is a table of `Case`s, each running the function on a
