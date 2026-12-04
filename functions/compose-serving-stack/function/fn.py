@@ -43,6 +43,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from crossplane.function.proto.v1 import run_function_pb2_grpc as grpcv1
 from models.ai.modelplane.infrastructure.servingstack import v1alpha1
 from models.ai.modelplane.metricmapping import v1alpha1 as mmv1alpha1
+from models.ai.modelplane.modelpriorityclass import v1alpha1 as mpcv1alpha1
 from models.ai.modelplane.telemetrydestination import v1alpha1 as tdv1alpha1
 from models.io.crossplane.m.helm.providerconfig import v1beta1 as helmpcv1beta1
 from models.io.crossplane.m.helm.release import v1beta1 as helmv1beta1
@@ -123,6 +124,15 @@ _CA_BUNDLE = "modelplane-cluster-ca"
 
 # Where the CAs whose client certificates the gateway accepts are assembled.
 _CLIENT_CA_BUNDLE = "modelplane-inference-gateway-cas"
+
+# Every ModelPriorityClass becomes a Kubernetes PriorityClass named with this
+# prefix, which keeps it clear of the system- names Kubernetes reserves. A
+# replica with no class has priority 0, and gets the PriorityClass named
+# without the prefix, which no ModelPriorityClass can map to.
+# compose-model-replica names the same PriorityClass on each engine pod, so the
+# two functions must change together.
+_PRIORITY_CLASS_PREFIX = "modelplane-"
+_DEFAULT_PRIORITY_CLASS = "modelplane"
 
 # A cert-manager Certificate is Ready once it has issued.
 _CERTIFICATE_READY_CEL = (
@@ -300,6 +310,23 @@ def _pc_name(xr: v1alpha1.ServingStack) -> str:
     return resource.child_name(_name(xr.metadata), "cluster")
 
 
+def _priority_class(name: str, value: int, description: str | None) -> dict[str, Any]:
+    """A Kubernetes PriorityClass that never preempts a pod.
+
+    Which replicas stop to make room is the fleet's decision.
+    """
+    manifest: dict[str, Any] = {
+        "apiVersion": "scheduling.k8s.io/v1",
+        "kind": "PriorityClass",
+        "metadata": {"name": name},
+        "value": value,
+        "preemptionPolicy": "Never",
+    }
+    if description:
+        manifest["description"] = description
+    return manifest
+
+
 class FunctionRunner(grpcv1.FunctionRunnerServiceServicer):
     """A FunctionRunner handles gRPC RunFunctionRequests."""
 
@@ -357,6 +384,7 @@ class Composer:
         rendered = self.compose_components(components)
         rendered += self.compose_gateway()
         rendered += self.compose_gateway_pki()
+        self.compose_priority_classes()
         self.compose_collector()
         self.compose_component_usages(components)
         self.compose_gateway_usages()
@@ -789,6 +817,59 @@ class Composer:
         )
         rendered.append("gateway-client-auth")
         return rendered
+
+    def compose_priority_classes(self) -> None:
+        """Compose a Kubernetes PriorityClass for every ModelPriorityClass, and one for replicas with none.
+
+        Each engine pod names its replica's PriorityClass, so the cluster binds
+        the pods of more important replicas first when devices free up. A
+        replica with no class has priority 0 in the fleet's plan, so its pods
+        name a PriorityClass valued 0 rather than take the cluster's default.
+
+        A ModelPriorityClass's value is immutable, but a class can be deleted
+        and re-created with another before this function sees it gone. A
+        PriorityClass's value is immutable too, and provider-kubernetes can't
+        replace an object to change one, so each Object is keyed by its class's
+        name and value. The new value's Object syncs once the old PriorityClass
+        is gone, but the old Object can delete the new one too, leaving the
+        class missing until the new Object's next poll, about 10 minutes later
+        by default.
+
+        Ready on arrival, like the collector. Gating the stack on its
+        PriorityClasses would take every cluster out of the fleet's plan while
+        each applied a new class.
+        """
+        response.require_resources(
+            self.rsp,
+            name="priority-classes",
+            api_version="modelplane.ai/v1alpha1",
+            kind="ModelPriorityClass",
+        )
+        # The class for none is keyed without a suffix, so no
+        # ModelPriorityClass's key can collide with it.
+        manifests = {
+            "priority-class": _priority_class(
+                _DEFAULT_PRIORITY_CLASS, 0, "Modelplane replicas with no ModelPriorityClass."
+            )
+        }
+        for d in request.get_required_resources(self.req, "priority-classes"):
+            # Not _parse: a class left out has its PriorityClass deleted, so
+            # one that doesn't match its schema has to fail the function.
+            mpc = mpcv1alpha1.ModelPriorityClass.model_validate(d)
+            manifests[f"priority-class-{_name(mpc.metadata)}-{int(mpc.spec.value)}"] = _priority_class(
+                _PRIORITY_CLASS_PREFIX + _name(mpc.metadata), int(mpc.spec.value), mpc.spec.description
+            )
+
+        pc_observed = self.provider_configs_observed()
+        pc = _pc_name(self.xr)
+        for key, manifest in manifests.items():
+            if not (pc_observed or key in self.req.observed.resources):
+                continue
+            # No _LABEL_RESOURCE label: it's valued with the key, which holds a
+            # class's name, up to 242 characters and more than a label value
+            # holds.
+            resource.update(self.rsp.desired.resources[key], _k8s_object(pc, manifest))
+            self.rsp.desired.resources[key].ready = fnv1.READY_TRUE
 
     def compose_collector(self) -> None:
         """Compose the collector that gathers this cluster's telemetry.
