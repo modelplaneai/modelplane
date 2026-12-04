@@ -673,7 +673,7 @@ def _to_dict(msg: message.Message) -> dict:
 
 
 # Every want requires what the function reads, before it composes anything: the
-# ModelReplicas and ModelRoutes labelled for test-cluster, across all
+# ModelReplicaBindings and ModelRoutes labelled for test-cluster, across all
 # namespaces; every ModelCache, since a cache fans out to many clusters and so
 # can't be label-selected to one, leaving the function to filter by
 # status.clusters[]; every InferenceGateway, since the cluster gateway accepts
@@ -765,9 +765,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -906,9 +906,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1044,9 +1044,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1162,9 +1162,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1326,9 +1326,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1462,9 +1462,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1604,9 +1604,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1704,9 +1704,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1803,9 +1803,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -1932,9 +1932,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2056,9 +2056,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2230,9 +2230,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2391,9 +2391,166 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4x4": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4x4"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Existing",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Existing",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="PoolScaleUpBlocked",
+        reason="When the agent reports the autoscaler can't add nodes to a pool, the cluster publishes that the pool's scale-up is blocked.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(
+                        source="Existing",
+                        existing=v1alpha1.Existing(secretRef=v1alpha1.SecretRef(name="my-kubeconfig")),
+                    ),
+                    node_pools=[
+                        v1alpha1.NodePool(name="gpu-l4x4-a", className="gpu-l4x4", nodeCount=1, maxNodeCount=3),
+                    ],
+                ),
+                resources={
+                    "serving-stack": _observed_serving_stack(gateway={"address": "34.55.100.10"}),
+                    "pool-observation-gpu-l4x4-a": _observed_pool_observation(
+                        pool="gpu-l4x4-a",
+                        status={
+                            "observedGeneration": 1,
+                            "conditions": [
+                                {
+                                    "type": "Healthy",
+                                    "status": "True",
+                                    "reason": "PoolHealthy",
+                                    "message": "",
+                                    "lastTransitionTime": "2026-10-20T10:00:00Z",
+                                    "observedGeneration": 1,
+                                },
+                                {
+                                    "type": "ScaleUpBlocked",
+                                    "status": "True",
+                                    "reason": "ScaleUpNotTriggered",
+                                    "message": "",
+                                    "lastTransitionTime": "2026-10-20T10:00:00Z",
+                                    "observedGeneration": 1,
+                                },
+                            ],
+                            "nodes": {"total": 1, "ready": 1, "schedulable": 1},
+                            "unschedulablePods": 0,
+                            "devices": [
+                                {"deviceClassName": "gpu.nvidia.com", "nodes": 1, "allocatable": 4, "allocated": 3},
+                            ],
+                            "nodesByFreeDevices": [{"freeDevices": {"gpu.nvidia.com": 1}, "nodes": 1}],
+                            "lastAllocationTime": "2026-10-20T10:05:40.318204Z",
+                        },
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4x4": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4x4",
+                            count=4,
+                            memory="23034Mi",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {
+                                    "instanceType": "g6.12xlarge",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 4},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=None,
+                    schedulable_pools=[
+                        {
+                            "name": "gpu-l4x4-a",
+                            "nodes": 3,
+                            "observedNodes": 1,
+                            "nodesByFreeDevices": [{"freeDevices": {"gpu.nvidia.com": 1}, "nodes": 1}],
+                            "lastAllocationTime": "2026-10-20T10:05:40.318204Z",
+                            "scaleUpBlocked": True,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 4,
+                                    "capacity": {"memory": {"value": "23034Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway={"address": "34.55.100.10"},
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4x4": _input_usage(kind="InferenceClass", name="gpu-l4x4"),
+                    "cluster-provider-config-kubernetes": _cluster_provider_config(
+                        kubeconfig="my-kubeconfig", identity=None
+                    ),
+                    "serving-stack": _serving_stack(
+                        cloud="Existing",
+                        secrets=[{"type": "Kubeconfig", "name": "my-kubeconfig", "key": "kubeconfig"}],
+                        client_cas=None,
+                        gpu=None,
+                        ready=fnv1.READY_TRUE,
+                        dra_drivers=("gpu.nvidia.com",),
+                    ),
+                    "pool-observation-gpu-l4x4-a": _pool_observation(pool="gpu-l4x4-a"),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2540,9 +2697,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2698,9 +2855,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -2859,9 +3016,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -3027,9 +3184,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -3198,9 +3355,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -3387,9 +3544,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -3591,9 +3748,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -3787,9 +3944,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -4007,9 +4164,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -4202,9 +4359,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -4432,9 +4589,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -4672,9 +4829,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -4906,9 +5063,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -5094,9 +5251,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -5258,9 +5415,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -5442,9 +5599,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -5608,9 +5765,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -5862,9 +6019,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6023,9 +6180,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6250,9 +6407,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6391,9 +6548,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6600,9 +6757,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6717,9 +6874,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -6841,9 +6998,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7025,9 +7182,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7203,9 +7360,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7341,9 +7498,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7485,9 +7642,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7689,9 +7846,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -7910,9 +8067,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8037,9 +8194,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8194,9 +8351,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8395,9 +8552,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8585,9 +8742,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8729,9 +8886,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -8876,9 +9033,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9089,9 +9246,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9285,9 +9442,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9351,13 +9508,13 @@ COMPOSE_CASES = [
                 ),
             ),
             required_resources={
-                "model-replicas": fnv1.Resources(
+                "bindings": fnv1.Resources(
                     items=[
                         fnv1.Resource(
                             resource=resource.dict_to_struct(
                                 {
                                     "apiVersion": "modelplane.ai/v1alpha1",
-                                    "kind": "ModelReplica",
+                                    "kind": "ModelReplicaBinding",
                                     "metadata": {
                                         "name": "deploy-test-cluster-0",
                                         "namespace": "team-a",
@@ -9370,7 +9527,7 @@ COMPOSE_CASES = [
                             resource=resource.dict_to_struct(
                                 {
                                     "apiVersion": "modelplane.ai/v1alpha1",
-                                    "kind": "ModelReplica",
+                                    "kind": "ModelReplicaBinding",
                                     "metadata": {
                                         "name": "deploy-test-cluster-0",
                                         "namespace": "team-b",
@@ -9485,9 +9642,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9624,9 +9781,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9749,9 +9906,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9874,9 +10031,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -9934,7 +10091,7 @@ COMPOSE_CASES = [
                 ),
             ),
             required_resources={
-                "model-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
                 "model-routes": fnv1.Resources(),
                 "model-caches": fnv1.Resources(
                     items=[_model_cache(name="kimi", namespace="team-e", cluster="other-cluster")]
@@ -10003,9 +10160,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10063,13 +10220,13 @@ COMPOSE_CASES = [
                 ),
             ),
             required_resources={
-                "model-replicas": fnv1.Resources(
+                "bindings": fnv1.Resources(
                     items=[
                         fnv1.Resource(
                             resource=resource.dict_to_struct(
                                 {
                                     "apiVersion": "modelplane.ai/v1alpha1",
-                                    "kind": "ModelReplica",
+                                    "kind": "ModelReplicaBinding",
                                     "metadata": {
                                         "name": "deploy-test-cluster-0",
                                         "namespace": "team-a",
@@ -10096,9 +10253,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10165,13 +10322,13 @@ COMPOSE_CASES = [
                 ),
             ),
             required_resources={
-                "model-replicas": fnv1.Resources(
+                "bindings": fnv1.Resources(
                     items=[
                         fnv1.Resource(
                             resource=resource.dict_to_struct(
                                 {
                                     "apiVersion": "modelplane.ai/v1alpha1",
-                                    "kind": "ModelReplica",
+                                    "kind": "ModelReplicaBinding",
                                     "metadata": {
                                         "name": "deploy-test-cluster-0",
                                         "namespace": "team-a",
@@ -10195,9 +10352,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10321,9 +10478,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10432,9 +10589,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10520,9 +10677,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10611,9 +10768,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10699,9 +10856,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
@@ -10809,9 +10966,9 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "model-replicas": fnv1.ResourceSelector(
+                    "bindings": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1",
-                        kind="ModelReplica",
+                        kind="ModelReplicaBinding",
                         match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
                     ),
                     "model-routes": fnv1.ResourceSelector(
