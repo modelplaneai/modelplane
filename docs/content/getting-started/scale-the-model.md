@@ -67,9 +67,9 @@ kubectl get modelreplica -n ml-team
 ```
 
 ```shell {nocopy=true}
-NAME              CLUSTER       SERVING   SYNCED   READY   COMPOSITION                   AGE
-qwen-demo-7323a   eks-us-east   True      True     True    modelreplicas.modelplane.ai   42m
-qwen-west-92535   eks-us-west   True      True     True    modelreplicas.modelplane.ai   8m
+NAME          CLUSTER       CLASS   SCHEDULED   SERVING   SYNCED   READY   COMPOSITION                   AGE
+qwen-demo-0   eks-us-east           Scheduled   True      True     True    modelreplicas.modelplane.ai   42m
+qwen-west-0   eks-us-west           Scheduled   True      True     True    modelreplicas.modelplane.ai   8m
 ```
 
 ## Front both with one service

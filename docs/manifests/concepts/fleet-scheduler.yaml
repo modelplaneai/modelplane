@@ -1,0 +1,15 @@
+# A FleetScheduler places every ModelReplica of the namespaces it selects onto
+# the InferenceClusters it selects, in one order by priority. A fleet normally
+# has one. Without selectors it selects every cluster and every namespace, and
+# this one sets the defaults for the rest.
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec:
+  placement:
+    # How long a placed replica's pods have to all bind before it waits again.
+    timeoutSeconds: 900
+  drain:
+    # How long routing has to stop sending a replica requests before it stops.
+    periodSeconds: 60

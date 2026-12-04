@@ -26,6 +26,19 @@ you can bring your own through an `InferenceCluster` with `source: Existing`.
 
 All inference clusters managed by one Modelplane control cluster.
 
+## Fleet scheduler
+
+The `FleetScheduler` that decides which cluster each `ModelReplica` runs on. It
+places every replica it selects in one order, by priority, and stops
+lower-priority replicas to make room when the fleet has more work than GPUs. A
+fleet normally has one.
+
+## Binding
+
+A `ModelReplicaBinding`. It records where the fleet scheduler placed one
+replica, and whether the replica preempts others or drains. A waiting replica
+has none.
+
 ## Serving stack
 
 The per-cluster software layer that turns a stock engine into a routable serving
@@ -35,8 +48,8 @@ Set by `InferenceCluster.spec.stack`.
 
 ## Platform
 
-The inference infrastructure the platform team
-provisions using `InferenceGateway`, `InferenceClass`, and `InferenceCluster`
+The inference infrastructure the platform team provisions using
+`InferenceGateway`, `InferenceClass`, `InferenceCluster`, and `FleetScheduler`
 resources. This is distinct from Modelplane itself, which runs on the control
 cluster above the fleet.
 
@@ -44,7 +57,9 @@ cluster above the fleet.
 
 The infrastructure team responsible for GPU capacity. They create
 `InferenceCluster`, `InferenceClass`, and `InferenceGateway` resources,
-provisioning the fleet that ML teams deploy against.
+provisioning the fleet that ML teams deploy against. They also create the
+`FleetScheduler` that places ML teams' work, and the `ModelPriorityClass`
+resources that say which work matters most when GPUs run short.
 
 <!-- vale Google.Headings = NO -->
 <!-- vale Microsoft.HeadingAcronyms = NO -->

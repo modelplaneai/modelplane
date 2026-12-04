@@ -1,0 +1,32 @@
+# A ModelDeployment names a ModelPriorityClass in spec.template.spec. Until the
+# class exists, the deployment's unplaced replicas wait with the reason
+# PriorityClassNotFound.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: qwen3-8b
+  namespace: ml-team
+spec:
+  replicas: 3
+  template:
+    spec:
+      priorityClassName: production
+      engines:
+      - name: qwen3-8b
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 1
+              selectors:
+              - cel: |
+                  device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("20Gi")) >= 0
+          template:
+            spec:
+              containers:
+              - name: engine
+                image: vllm/vllm-openai:v0.23.0
+                args:
+                - --model=Qwen/Qwen3-8B
+                - --served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)

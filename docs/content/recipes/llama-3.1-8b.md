@@ -33,6 +33,10 @@ GCP project placeholder in the GKE `InferenceCluster` before applying it.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< tabs >}}
 {{< tab "EKS" >}}
 {{< manifests "recipes/llama-3.1-8b/inference-class-eks.yaml" >}}

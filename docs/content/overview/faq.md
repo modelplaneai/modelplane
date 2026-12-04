@@ -111,8 +111,11 @@ same pattern applied to inference. Modelplane uses Crossplane's function framewo
 Two-level matching. First it filters clusters by their labels (tier, region,
 provider) against your `clusterSelector`. Then it filters node pools by matching
 your device requests, real DRA requests with CEL selectors over GPU memory,
-architecture, and other attributes, against each pool's `InferenceClass`. It places each
-replica on a cluster and pool that fits and has free capacity.
+architecture, and other attributes, against each pool's `InferenceClass`. A
+`FleetScheduler` places each replica on a cluster and pool that fits and has
+free capacity. When the fleet has more work than GPUs, a `ModelPriorityClass`
+decides which replicas go first. Higher-priority replicas can stop
+lower-priority ones to make room.
 {{< /qa >}}
 
 {{< qa "Can I serve across regions and clusters behind one endpoint?" >}}

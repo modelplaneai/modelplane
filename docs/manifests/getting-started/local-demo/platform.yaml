@@ -39,6 +39,12 @@ metadata:
 spec:
   clusterName: local
 ---
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec: {}
+---
 apiVersion: v1
 kind: Namespace
 metadata:

@@ -1,0 +1,10 @@
+# preemptionPolicy Never places the replicas of a class ahead of less important
+# ones, but never stops any to make room. It defaults to PreemptLowerPriority.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelPriorityClass
+metadata:
+  name: staging
+spec:
+  value: 500
+  preemptionPolicy: Never
+  description: Pre-production checks that wait for room.

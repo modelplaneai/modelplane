@@ -42,6 +42,10 @@ platform side first, then the ML side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/kimi-k3.1-pro/inference-class.yaml" >}}
 
 {{< manifests "recipes/kimi-k3.1-pro/inference-cluster.yaml" >}}

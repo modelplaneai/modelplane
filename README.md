@@ -96,12 +96,14 @@ everything in between composed for you:
 - **Platform teams** create `InferenceClusters` (the GPU fleet, provisioned by
   Modelplane or brought as-is) and `InferenceClasses` (hardware recipes: the
   devices a node pool offers and how to provision it), fronted by an
-  `InferenceGateway`.
+  `InferenceGateway`. They also create the `FleetScheduler` that places models
+  on the fleet.
 - **Developers** create a `ModelDeployment` (a model's engines, replica count,
   and an optional `ModelCache`) and a `ModelService` (one model name, at the
   gateway, across the replicas it selects).
-- **Modelplane composes** a `ModelReplica` for each replica it schedules onto a
-  cluster, and a `ModelEndpoint` per replica.
+- **Modelplane composes** a `ModelReplica` for each replica, a
+  `ModelReplicaBinding` for each one the scheduler places on a cluster, and a
+  `ModelEndpoint` for each one that's serving.
 
 Once those resources exist, Modelplane keeps the fleet matching them across five
 concerns: **provisioning** clusters and their node pools, **scheduling** each

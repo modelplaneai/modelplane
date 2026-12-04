@@ -1,0 +1,8 @@
+# Places the ModelReplicas of every namespace onto InferenceClusters, in one
+# order by priority. With an empty spec it selects every namespace and every
+# cluster.
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec: {}
