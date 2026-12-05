@@ -72,13 +72,18 @@ class FunctionRunner(grpcv1.FunctionRunnerServiceServicer):
             _not_ready(rsp, CONDITION_REASON_NO_CLUSTERS, "No inference cluster to render these renames into")
             return rsp
 
+        work = []
+        if xr.spec.transform:
+            work.append(f"renaming {len(xr.spec.transform)} metric(s)")
+        if xr.spec.select:
+            work.append(f"selecting the series of {len(xr.spec.select)} metric(s)")
         response.set_conditions(
             rsp,
             resource.Condition(
                 typ=CONDITION_TYPE_ACCEPTED,
                 status="True",
                 reason=CONDITION_REASON_AVAILABLE,
-                message=f"Renaming {len(xr.spec.metrics)} metric(s) on {clusters} inference cluster(s)",
+                message=f"{' and '.join(work).capitalize()} on {clusters} inference cluster(s)",
             ),
         )
         rsp.desired.composite.ready = fnv1.READY_TRUE

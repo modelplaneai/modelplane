@@ -11,7 +11,7 @@ kind: MetricMapping
 metadata:
   name: vllm-speculative-decoding
 spec:
-  metrics:
+  transform:
   - from: vllm:spec_decode_num_drafts_total
     to: modelplane_spec_decode_drafts_total
   - from: vllm:spec_decode_num_draft_tokens_total

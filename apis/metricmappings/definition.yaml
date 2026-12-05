@@ -28,7 +28,9 @@ spec:
         properties:
           spec:
             type: object
-            required: [metrics]
+            x-kubernetes-validations:
+            - rule: "has(self.select) || has(self.transform)"
+              message: set select, transform, or both. A mapping with neither does nothing.
             description: >-
               How one component's metrics become part of the modelplane_*
               surface. Modelplane renders every MetricMapping into each
@@ -40,12 +42,93 @@ spec:
               ones, on whatever those left behind. A metric a built-in
               already renamed no longer answers to the name it was emitted
               under, so a second mapping's rename of that name does nothing
-              and the built-in stands. Its `match` still applies, because
-              matching runs before any rename and drops the series it doesn't
-              keep wherever the metric appears. Select on the `modelplane_`
-              name instead to rename one of Modelplane's own.
+              and the built-in stands. Name the `modelplane_` name in
+              `transform` instead to rename one of Modelplane's own. Its
+              `select` still applies, because selection runs before any
+              rename, on the name the component emitted.
             properties:
-              metrics:
+              select:
+                type: array
+                minItems: 1
+                maxItems: 128
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [from]
+                description: >-
+                  The metrics to keep only some series of, dropping the rest
+                  before anything is renamed. For a component that publishes
+                  the same count more than once, such as a total beside a
+                  breakdown of it, which would otherwise be summed twice.
+
+                  A selection applies to the metric wherever it appears in
+                  the fleet, whichever mapping or `transform` entry reads it
+                  afterwards. When several mappings select the same metric,
+                  a series is kept only if every one of them keeps it. So one
+                  metric can't feed two outputs with different selections:
+                  both see only the series all selections keep.
+                items:
+                  type: object
+                  required: [from, labels]
+                  x-kubernetes-validations:
+                  - rule: "!self.from.startsWith('modelplane_')"
+                    message: select runs before any rename, so from is the name the component emits. A modelplane_ name doesn't exist yet.
+                  properties:
+                    from:
+                      type: string
+                      maxLength: 255
+                      pattern: '^[a-zA-Z_:][a-zA-Z0-9_:]*$'
+                      description: >-
+                        The metric's name as the component emits it, before any
+                        built-in or mapping renames it. A histogram is named by
+                        its base name, without _count, _sum or _bucket.
+                    labels:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys: [name]
+                      description: >-
+                        The labels a series must satisfy, every one of them,
+                        to be kept.
+                      items:
+                        type: object
+                        required: [name, operator]
+                        x-kubernetes-validations:
+                        - rule: "self.operator == 'In' ? has(self.values) : !has(self.values)"
+                          message: In needs values to keep. DoesNotExist takes none.
+                        - rule: "!(self.name in ['le', 'quantile', 'job', 'instance'])"
+                          message: the collector's Prometheus receiver doesn't keep le, quantile, job or instance as series labels, so selecting on one would match nothing.
+                        properties:
+                          name:
+                            type: string
+                            maxLength: 63
+                            pattern: '^[a-zA-Z_][a-zA-Z0-9_]*$'
+                            description: >-
+                              The label to select on. Not le, quantile, job or
+                              instance: the collector folds le and quantile
+                              into a histogram's buckets and a summary's
+                              quantiles, and moves job and instance off the
+                              series, so none of them is there to select on.
+                          operator:
+                            type: string
+                            enum: [In, DoesNotExist]
+                            description: >-
+                              In keeps series where the label holds one of
+                              `values`. A series without the label is dropped.
+                              DoesNotExist keeps series without the label. A
+                              label with an empty value counts as absent, as
+                              it does in Prometheus.
+                          values:
+                            type: array
+                            minItems: 1
+                            maxItems: 32
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 253
+                            description: >-
+                              The values In keeps. None may be empty, since an
+                              empty label counts as absent.
+              transform:
                 type: array
                 minItems: 1
                 maxItems: 128
@@ -66,8 +149,11 @@ spec:
                       maxLength: 255
                       pattern: '^[a-zA-Z_:][a-zA-Z0-9_:]*$'
                       description: >-
-                        The metric's name as the component exposes it, matched
-                        exactly wherever it appears in the fleet.
+                        The metric's name at this point in the collector,
+                        matched exactly wherever it appears in the fleet. That
+                        is the name the component emits, unless a built-in
+                        mapping has already renamed it, in which case it is the
+                        built-in's `modelplane_` name.
 
                         A histogram is named by its base name, without the
                         _count, _sum or _bucket a Prometheus query would use:
@@ -153,45 +239,6 @@ spec:
                               putting an engine's own vocabulary into
                               Modelplane's. A value with no entry here is left
                               as the component wrote it.
-                    match:
-                      type: array
-                      maxItems: 16
-                      description: >-
-                        Keep only this metric's series whose labels match every
-                        entry, and drop the rest before the rename. For a
-                        component that publishes the same count more than once,
-                        such as a total beside a breakdown of it, which would
-                        otherwise be summed twice.
-
-                        It applies to the metric wherever it appears, so a
-                        second mapping of the same `from`, such as one taking
-                        a part of the same histogram, sees only the series it
-                        keeps.
-                      items:
-                        type: object
-                        required: [label]
-                        x-kubernetes-validations:
-                        - rule: "has(self.value) != has(self.absent)"
-                          message: set either value, to keep series carrying it, or absent, to keep series without the label.
-                        properties:
-                          label:
-                            type: string
-                            maxLength: 63
-                            pattern: '^[a-zA-Z_][a-zA-Z0-9_]*$'
-                            description: The label to match on.
-                          value:
-                            type: string
-                            maxLength: 253
-                            description: >-
-                              Keep series where the label has this value. A
-                              series without the label doesn't match.
-                          absent:
-                            type: boolean
-                            enum: [true]
-                            description: >-
-                              Keep series without the label. A label with an
-                              empty value counts as absent, as it does in
-                              Prometheus.
                     fromUnit:
                       type: string
                       enum: [Millijoules, Microjoules, Mebibytes, Milliseconds, Nanoseconds, Percent]

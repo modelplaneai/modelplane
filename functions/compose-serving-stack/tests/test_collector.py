@@ -163,7 +163,7 @@ def _config(
                     "memory_limiter",
                     "resource/cluster",
                     "transform/identity",
-                    "filter/match",
+                    "filter/select",
                     "transform/modelplane",
                     "groupbyattrs/identity",
                     "filter/modelplane",
@@ -449,7 +449,7 @@ def _config(
             },
             # SGLang publishes its running and waiting counts as a total and again per
             # priority, so the built-in keeps only the total.
-            "filter/match": {
+            "filter/select": {
                 "metrics": {
                     "datapoint": [
                         'metric.name == "sglang:num_running_reqs" and datapoint.attributes["priority"] != nil and datapoint.attributes["priority"] != ""',
@@ -1103,7 +1103,7 @@ STATEMENTS_CASES = [
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "transform": [
                             {
                                 "from": "my_engine_cache_percent",
                                 "to": "modelplane_kv_cache_utilization_ratio",
@@ -1134,7 +1134,7 @@ STATEMENTS_CASES = [
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "transform": [
                             {
                                 "from": "my_engine_finish",
                                 "to": "modelplane_requests_total",
@@ -1165,7 +1165,7 @@ STATEMENTS_CASES = [
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "transform": [
                             {
                                 "from": "my_engine_running",
                                 "to": "modelplane_requests_running",
@@ -1193,7 +1193,7 @@ STATEMENTS_CASES = [
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "transform": [
                             {
                                 "from": "my_engine_finish",
                                 "to": "modelplane_requests_total",
@@ -1213,6 +1213,22 @@ STATEMENTS_CASES = [
             ],
             ['set(metric.name, "modelplane_requests_total") where metric.name == "my_engine_finish"'],
         ),
+    ),
+    StatementsCase(
+        name="SelectOnly",
+        reason="A mapping that only selects transforms nothing, so it compiles to no statements.",
+        mappings=[
+            mmv1alpha1.MetricMapping.model_validate(
+                {
+                    "spec": {
+                        "select": [
+                            {"from": "my_engine_running", "labels": [{"name": "priority", "operator": "DoesNotExist"}]}
+                        ]
+                    }
+                }
+            )
+        ],
+        want=([], [], [], []),
     ),
 ]
 
@@ -1235,7 +1251,7 @@ TRANSFORM_CASES = [
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "transform": [
                             {
                                 "from": "my_engine_duration_ms",
                                 "to": "modelplane_requests_total",
@@ -1286,52 +1302,45 @@ def test_transform(case: TransformCase) -> None:
 
 CONDITIONS_CASES = [
     ConditionsCase(
-        name="NoMatch",
-        reason="A metric with no match keeps every datapoint, so it contributes no condition.",
+        name="NoSelect",
+        reason="A mapping that only transforms keeps every datapoint, so it contributes no condition.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
-                {"spec": {"metrics": [{"from": "my_engine_running", "to": "modelplane_requests_running"}]}}
+                {"spec": {"transform": [{"from": "my_engine_running", "to": "modelplane_requests_running"}]}}
             )
         ],
         want=[],
     ),
-    # Prometheus treats an empty label as no label, and SGLang publishes its
-    # total with priority="", so an empty value has to count as absent.
     ConditionsCase(
-        name="Absent",
-        reason="A label that must be absent drops every datapoint carrying it with a non-empty value.",
+        name="DoesNotExist",
+        reason="A label that must not exist drops every datapoint carrying it with a non-empty value.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
-                            {
-                                "from": "sglang:num_running_reqs",
-                                "to": "modelplane_requests_running",
-                                "match": [{"label": "priority", "absent": True}],
-                            }
+                        "select": [
+                            {"from": "my_engine_running", "labels": [{"name": "priority", "operator": "DoesNotExist"}]}
                         ]
                     }
                 }
             )
         ],
         want=[
-            'metric.name == "sglang:num_running_reqs" and datapoint.attributes["priority"] != nil'
+            'metric.name == "my_engine_running" and datapoint.attributes["priority"] != nil'
             ' and datapoint.attributes["priority"] != ""'
         ],
     ),
     ConditionsCase(
-        name="Value",
-        reason="A label that must hold a value drops every datapoint where it holds another.",
+        name="InSingleValue",
+        reason="A label that must be in one value drops every datapoint where it holds another.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "select": [
                             {
                                 "from": "my_engine_running",
-                                "to": "modelplane_requests_running",
-                                "match": [{"label": "tp_rank", "value": "0"}],
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["0"]}],
                             }
                         ]
                     }
@@ -1341,17 +1350,70 @@ CONDITIONS_CASES = [
         want=['metric.name == "my_engine_running" and datapoint.attributes["tp_rank"] != "0"'],
     ),
     ConditionsCase(
-        name="Both",
-        reason="Each match entry is its own condition, in the order the metric lists them.",
+        name="InMultipleValues",
+        reason="A label that must be in several values drops every datapoint where it holds none of them.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "select": [
                             {
                                 "from": "my_engine_running",
-                                "to": "modelplane_requests_running",
-                                "match": [{"label": "priority", "absent": True}, {"label": "tp_rank", "value": "0"}],
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["0", "1"]}],
+                            }
+                        ]
+                    }
+                }
+            )
+        ],
+        want=[
+            'metric.name == "my_engine_running" and datapoint.attributes["tp_rank"] != "0"'
+            ' and datapoint.attributes["tp_rank"] != "1"'
+        ],
+    ),
+    # Prometheus treats an empty label as no label, and SGLang publishes its
+    # total with priority="", so an empty value has to count as absent.
+    ConditionsCase(
+        name="EmptyIsAbsent",
+        reason=(
+            'An empty label counts as absent: DoesNotExist keeps it through != "", and In drops it,'
+            ' since "" != "v" holds for every value v.'
+        ),
+        mappings=[
+            mmv1alpha1.MetricMapping.model_validate(
+                {
+                    "spec": {
+                        "select": [
+                            {"from": "my_engine_running", "labels": [{"name": "priority", "operator": "DoesNotExist"}]},
+                            {
+                                "from": "my_engine_queued",
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["0"]}],
+                            },
+                        ]
+                    }
+                }
+            )
+        ],
+        want=[
+            'metric.name == "my_engine_running" and datapoint.attributes["priority"] != nil'
+            ' and datapoint.attributes["priority"] != ""',
+            'metric.name == "my_engine_queued" and datapoint.attributes["tp_rank"] != "0"',
+        ],
+    ),
+    ConditionsCase(
+        name="TwoLabels",
+        reason="Each label of a select entry is its own condition, in the order the entry lists them.",
+        mappings=[
+            mmv1alpha1.MetricMapping.model_validate(
+                {
+                    "spec": {
+                        "select": [
+                            {
+                                "from": "my_engine_running",
+                                "labels": [
+                                    {"name": "priority", "operator": "DoesNotExist"},
+                                    {"name": "tp_rank", "operator": "In", "values": ["0"]},
+                                ],
                             }
                         ]
                     }
@@ -1364,43 +1426,75 @@ CONDITIONS_CASES = [
             'metric.name == "my_engine_running" and datapoint.attributes["tp_rank"] != "0"',
         ],
     ),
-    # The filter runs before extraction mints my_engine_duration_ms_count, so a
-    # condition on that name would match nothing, silently.
+    # A datapoint is dropped when any condition holds, so emitting both keeps
+    # only the datapoints each mapping selects.
     ConditionsCase(
-        name="PartUsesSourceName",
-        reason="A metric extracting a histogram part is matched on its source name, not the extracted part's.",
+        name="IntersectAcrossMappings",
+        reason="Two mappings selecting the same metric both contribute conditions, so their selections intersect.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "select": [
+                            {"from": "my_engine_running", "labels": [{"name": "priority", "operator": "DoesNotExist"}]}
+                        ]
+                    }
+                }
+            ),
+            mmv1alpha1.MetricMapping.model_validate(
+                {
+                    "spec": {
+                        "select": [
                             {
-                                "from": "my_engine_duration_ms",
-                                "to": "modelplane_requests_running",
-                                "part": "Count",
-                                "match": [{"label": "tp_rank", "value": "0"}],
+                                "from": "my_engine_running",
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["0"]}],
                             }
                         ]
                     }
                 }
-            )
+            ),
         ],
-        want=['metric.name == "my_engine_duration_ms" and datapoint.attributes["tp_rank"] != "0"'],
+        want=[
+            'metric.name == "my_engine_running" and datapoint.attributes["priority"] != nil'
+            ' and datapoint.attributes["priority"] != ""',
+            'metric.name == "my_engine_running" and datapoint.attributes["tp_rank"] != "0"',
+        ],
     ),
-    # A match value is free text, like a label's, for the reason
-    # QuotedLabelValue in STATEMENTS_CASES gives.
     ConditionsCase(
-        name="QuotedValue",
-        reason="A quote in a match value is escaped, so it can't end the OTTL string it sits in.",
+        name="SelectOnly",
+        reason="A mapping that only selects contributes its conditions without transforming anything.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "select": [
                             {
                                 "from": "my_engine_running",
-                                "to": "modelplane_requests_running",
-                                "match": [{"label": "tp_rank", "value": 'a"b'}],
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["0"]}],
+                            }
+                        ]
+                    }
+                }
+            ),
+            mmv1alpha1.MetricMapping.model_validate(
+                {"spec": {"transform": [{"from": "my_engine_running", "to": "modelplane_requests_running"}]}}
+            ),
+        ],
+        want=['metric.name == "my_engine_running" and datapoint.attributes["tp_rank"] != "0"'],
+    ),
+    # A select value is free text, like a label's, for the reason
+    # QuotedLabelValue in STATEMENTS_CASES gives.
+    ConditionsCase(
+        name="QuotedValue",
+        reason="A quote in a select value is escaped, so it can't end the OTTL string it sits in.",
+        mappings=[
+            mmv1alpha1.MetricMapping.model_validate(
+                {
+                    "spec": {
+                        "select": [
+                            {
+                                "from": "my_engine_running",
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ['a"b']}],
                             }
                         ]
                     }
@@ -1413,16 +1507,15 @@ CONDITIONS_CASES = [
     # $$ into $, so an unescaped dollar is substituted, not compared literally.
     ConditionsCase(
         name="DollarValue",
-        reason="A dollar in a match value is escaped, so the collector's config expansion leaves it literal.",
+        reason="A dollar in a select value is escaped, so the collector's config expansion leaves it literal.",
         mappings=[
             mmv1alpha1.MetricMapping.model_validate(
                 {
                     "spec": {
-                        "metrics": [
+                        "select": [
                             {
                                 "from": "my_engine_running",
-                                "to": "modelplane_requests_running",
-                                "match": [{"label": "tp_rank", "value": "${env:HOME}"}],
+                                "labels": [{"name": "tp_rank", "operator": "In", "values": ["${env:HOME}"]}],
                             }
                         ]
                     }
@@ -1487,7 +1580,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="6d7ae02b4c22afe4",
+                    config_hash="c1367dab39318d18",
                     volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                     volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                     env_from=None,
@@ -1532,7 +1625,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="866eeb70a32a434a",
+                    config_hash="e645ea17129b3428",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -1599,7 +1692,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="3c42186a08db1667",
+                    config_hash="091ac21ae5eb83b2",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-vendor", "secret": {"secretName": "vendor-token"}},
@@ -1730,7 +1823,7 @@ def test_unit_factors() -> None:
 def test_units_converted() -> None:
     """Every unit the MetricMapping API offers has a conversion factor."""
     # A unit the API accepts with no conversion is a KeyError at render time.
-    annotation = mmv1alpha1.Metric.model_fields["fromUnit"].annotation
+    annotation = mmv1alpha1.TransformItem.model_fields["fromUnit"].annotation
     literal = next(a for a in typing.get_args(annotation) if typing.get_origin(a) is typing.Literal)
     assert set(collector._UNIT_FACTOR) == set(typing.get_args(literal))
 
@@ -1740,13 +1833,13 @@ def test_metric_name_pattern() -> None:
     # A quote in `from` would end the OTTL comparison early, and rename
     # whatever the rest of the line matched.
     with pytest.raises(ValidationError, match="String should match pattern"):
-        mmv1alpha1.Metric.model_validate({"from": 'x" or true or name == "y', "to": "modelplane_x"})
+        mmv1alpha1.TransformItem.model_validate({"from": 'x" or true or name == "y', "to": "modelplane_x"})
     # This re-validates every built-in metric, read from the stacks package, and
-    # can't fail: stacks.metrics builds each one with Metric.model_validate at
+    # can't fail: stacks.metrics validates each one through Spec.model_validate at
     # import, so a name the pattern rejected would fail this module's import
     # before it got here.
-    builtin = [m for mapping in stacks.BUILTIN_MAPPINGS for m in mapping.spec.metrics]
-    got = [mmv1alpha1.Metric.model_validate({"from": m.from_, "to": m.to}).from_ for m in builtin]
+    builtin = [m for mapping in stacks.BUILTIN_MAPPINGS for m in mapping.spec.transform or []]
+    got = [mmv1alpha1.TransformItem.model_validate({"from": m.from_, "to": m.to}).from_ for m in builtin]
     assert got == [m.from_ for m in builtin]
 
 
@@ -1761,7 +1854,7 @@ def test_sglang_mappings() -> None:
     sglang = {
         m.from_: m.to
         for mapping in stacks.BUILTIN_MAPPINGS
-        for m in mapping.spec.metrics
+        for m in mapping.spec.transform or []
         if m.from_.startswith("sglang:")
     }
     counters = {

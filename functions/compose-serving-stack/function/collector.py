@@ -460,7 +460,7 @@ def statements(mappings: list[mmv1alpha1.MetricMapping]) -> tuple[list[str], lis
     datapoint: list[str] = []
     metric: list[str] = []
     for mapping in mappings:
-        for m in mapping.spec.metrics:
+        for m in mapping.spec.transform or []:
             source = m.from_
             if m.part:
                 # In a block of its own, ahead of the datapoint statements. The
@@ -487,26 +487,31 @@ def statements(mappings: list[mmv1alpha1.MetricMapping]) -> tuple[list[str], lis
 
 
 def conditions(mappings: list[mmv1alpha1.MetricMapping]) -> list[str]:
-    """Compile each metric's match to the filter conditions that drop the series it doesn't keep.
+    """Compile each mapping's select to the filter conditions that drop the series it doesn't keep.
 
-    One condition per entry, since the filter drops a datapoint any condition
-    holds for. A filter rather than a transform statement, because OTTL in the
-    transform processor can't drop a datapoint. It runs ahead of the
-    transform, so it selects on the name the component emitted, before a part
-    is extracted or the metric renamed.
+    One condition per label, since the filter drops a datapoint any condition
+    holds for. That is also what makes two mappings selecting the same metric
+    intersect: a series survives only if none of either's conditions hold. A
+    filter rather than a transform statement, because OTTL in the transform
+    processor can't drop a datapoint. It runs ahead of the transform, so it
+    selects on the name the component emitted, before a part is extracted or
+    the metric renamed.
     """
     out: list[str] = []
     for mapping in mappings:
-        for m in mapping.spec.metrics:
-            for entry in m.match or []:
-                attr = f'datapoint.attributes["{entry.label}"]'
-                if entry.value is not None:
-                    out.append(f'metric.name == "{m.from_}" and {attr} != {_quote(entry.value)}')
+        for entry in mapping.spec.select or []:
+            name = f'metric.name == "{entry.from_}"'
+            for label in entry.labels:
+                attr = f'datapoint.attributes["{label.name}"]'
+                if label.operator == "In":
+                    # A missing label is nil, which no value equals, so a
+                    # series without it is dropped too.
+                    kept = " and ".join(f"{attr} != {_quote(v.root)}" for v in label.values or [])
+                    out.append(f"{name} and {kept}")
                 else:
-                    # absent, which the schema requires without a value. The
-                    # Prometheus receiver drops an empty label, but a source
-                    # that keeps one means the same by it.
-                    out.append(f'metric.name == "{m.from_}" and {attr} != nil and {attr} != ""')
+                    # DoesNotExist. The Prometheus receiver drops an empty
+                    # label, but a source that keeps one means the same by it.
+                    out.append(f'{name} and {attr} != nil and {attr} != ""')
     return out
 
 
@@ -692,7 +697,7 @@ def config(
                 {"context": "resource", "statements": [f"keep_keys(resource.attributes, [{_IDENTITY_OTTL}])"]}
             ]
         },
-        "filter/match": {"metrics": {"datapoint": conditions(mappings)}},
+        "filter/select": {"metrics": {"datapoint": conditions(mappings)}},
         "transform/modelplane": _transform(mappings),
         # Discovery writes the identity onto each datapoint; this lifts it onto
         # the resource, which is where an exporter that flattens a series into
@@ -714,7 +719,7 @@ def config(
         "memory_limiter",
         "resource/cluster",
         "transform/identity",
-        "filter/match",
+        "filter/select",
         "transform/modelplane",
         "groupbyattrs/identity",
         "filter/modelplane",

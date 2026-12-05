@@ -1404,7 +1404,7 @@ def _collector_config(
                     "memory_limiter",
                     "resource/cluster",
                     "transform/identity",
-                    "filter/match",
+                    "filter/select",
                     "transform/modelplane",
                     "groupbyattrs/identity",
                     "filter/modelplane",
@@ -1663,7 +1663,7 @@ def _collector_config(
             },
             # SGLang publishes its running and waiting counts as a total and again per
             # priority, so the built-in keeps only the total.
-            "filter/match": {
+            "filter/select": {
                 "metrics": {
                     "datapoint": [
                         'metric.name == "sglang:num_running_reqs" and datapoint.attributes["priority"] != nil and datapoint.attributes["priority"] != ""',
@@ -4769,7 +4769,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="19b35c3b979732b0",
+                        config_hash="26d000b898c0494e",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5088,7 +5088,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                     ),
                     "collector": _collector(
-                        config_hash="f620b929a1cc4d26",
+                        config_hash="0f1408e362938181",
                         volumes=[
                             {"name": "config", "configMap": {"name": "modelplane-collector"}},
                             {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -5375,7 +5375,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="bb269d801d33d713",
+                        config_hash="621d49e427ca27b6",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5638,7 +5638,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="52e8099db3f45e3b",
+                        config_hash="624035afa8fac6ba",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5847,7 +5847,7 @@ COMPOSE_CASES = [
                                     "kind": "MetricMapping",
                                     "metadata": {"name": "stale"},
                                     "spec": {
-                                        "metrics": [
+                                        "transform": [
                                             {
                                                 "from": "old_engine_transfer",
                                                 "to": "modelplane_request_kv_transfer_seconds",
@@ -5929,7 +5929,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="19b35c3b979732b0",
+                        config_hash="26d000b898c0494e",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
