@@ -106,6 +106,16 @@ _SGLANG = {
     "sglang:http_requests_active": "modelplane_engine_requests_active",
 }
 
+# Under --enable-priority-scheduling SGLang publishes its running and waiting
+# counts once as a total, with an empty priority, and again per priority, so
+# only the total is kept. Not tp_rank 0 for --enable-metrics-for-all-schedulers:
+# under DP attention each group's first rank publishes its own count, and only
+# one of them is tp_rank 0.
+_SGLANG_SELECT: list[dict[str, object]] = [
+    {"from": name, "labels": [{"name": "priority", "operator": "DoesNotExist"}]}
+    for name in ("sglang:num_running_reqs", "sglang:num_queue_reqs")
+]
+
 # Each engine's prompt and generation token histograms, taken as counters: the
 # prompt and generated tokens of the requests it finished, and from the prompt
 # histogram's count, the requests. A prompt's tokens include any the prefix
@@ -249,6 +259,7 @@ def _mapping(
     extra: tuple[dict[str, object], ...] = (),
     types: dict[str, str] | None = None,
     labels: list[dict[str, str]] | None = None,
+    select: list[dict[str, object]] | None = None,
 ) -> v1alpha1.MetricMapping:
     units = units or {}
     types = types or {}
@@ -264,7 +275,7 @@ def _mapping(
     metrics += extra
     return v1alpha1.MetricMapping(
         metadata=metav1.ObjectMeta(name=name),
-        spec=v1alpha1.Spec(metrics=[v1alpha1.Metric.model_validate(m) for m in metrics]),
+        spec=v1alpha1.Spec.model_validate({"transform": metrics} | ({"select": select} if select else {})),
     )
 
 
@@ -279,7 +290,9 @@ def mappings() -> list[v1alpha1.MetricMapping]:
         _mapping("modelplane-gateway", _GATEWAY, labels=_GATEWAY_LABELS),
         _mapping("modelplane-gateway-proxy", _GATEWAY_PROXY),
         _mapping("modelplane-vllm", _VLLM, tokens=_VLLM_TOKENS, extra=(_VLLM_RESPONSES,)),
-        _mapping("modelplane-sglang", _SGLANG, tokens=_SGLANG_TOKENS, extra=(_SGLANG_RESPONSES,)),
+        _mapping(
+            "modelplane-sglang", _SGLANG, tokens=_SGLANG_TOKENS, extra=(_SGLANG_RESPONSES,), select=_SGLANG_SELECT
+        ),
         _mapping("modelplane-picker", _PICKER),
         _mapping("modelplane-gpu", _GPU, _GPU_UNITS),
         _mapping("modelplane-gpu-amd", _AMD_GPU, _AMD_GPU_UNITS, types=_AMD_GPU_TYPES),

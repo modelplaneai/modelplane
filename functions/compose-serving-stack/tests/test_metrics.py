@@ -54,9 +54,9 @@ def _scrape(*, file: str) -> Scrape:
     )
 
 
-def _sources(*, mapping: str) -> list[mmv1alpha1.Metric]:
+def _sources(*, mapping: str) -> list[mmv1alpha1.TransformItem]:
     """The metrics the built-in mapping named mapping reads."""
-    return next(m.spec.metrics for m in stacks.BUILTIN_MAPPINGS if m.metadata and m.metadata.name == mapping)
+    return next(m.spec.transform or [] for m in stacks.BUILTIN_MAPPINGS if m.metadata and m.metadata.name == mapping)
 
 
 @dataclasses.dataclass

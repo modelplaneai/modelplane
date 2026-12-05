@@ -39,22 +39,21 @@ class Case:
     want: fnv1.RunFunctionResponse
 
 
-def _metric_mapping() -> fnv1.Resource:
-    """The my-engine MetricMapping XR, renaming my_engine_queued to modelplane_requests_waiting."""
+def _rename() -> dict:
+    """The my-engine mapping's spec, renaming my_engine_queued to modelplane_requests_waiting."""
+    return {"transform": [{"from": "my_engine_queued", "to": "modelplane_requests_waiting"}]}
+
+
+def _metric_mapping(*, spec: dict) -> fnv1.Resource:
+    """The my-engine MetricMapping XR with the given spec."""
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             v1alpha1.MetricMapping(
                 metadata=metav1.ObjectMeta(name="my-engine"),
-                spec=v1alpha1.Spec(
-                    # The model accepts its from_ field only by its alias,
-                    # from, which is a Python keyword, so the Metric is
-                    # validated from its wire form.
-                    metrics=[
-                        v1alpha1.Metric.model_validate(
-                            {"from": "my_engine_queued", "to": "modelplane_requests_waiting"}
-                        ),
-                    ],
-                ),
+                # The model accepts its from_ fields only by their alias, from,
+                # which is a Python keyword, so the spec is validated from its
+                # wire form.
+                spec=v1alpha1.Spec.model_validate(spec),
             ).model_dump(exclude_none=True, mode="json", by_alias=True)
         ),
     )
@@ -80,7 +79,7 @@ COMPOSE_CASES = [
         name="TwoClusters",
         reason="With two inference clusters resolved, the mapping is Accepted and Ready, and its status counts both.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_metric_mapping()),
+            observed=fnv1.State(composite=_metric_mapping(spec=_rename())),
             required_resources={
                 "clusters": fnv1.Resources(
                     items=[
@@ -126,10 +125,59 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
+        name="SelectAndTransform",
+        reason="A mapping that selects and renames reports both in its Accepted message.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_metric_mapping(
+                    spec={
+                        "select": [
+                            {"from": "my_engine_queued", "labels": [{"name": "priority", "operator": "DoesNotExist"}]},
+                        ],
+                        "transform": [{"from": "my_engine_queued", "to": "modelplane_requests_waiting"}],
+                    }
+                )
+            ),
+            required_resources={
+                "clusters": fnv1.Resources(
+                    items=[
+                        fnv1.Resource(
+                            resource=resource.dict_to_struct(
+                                {
+                                    "apiVersion": "modelplane.ai/v1alpha1",
+                                    "kind": "InferenceCluster",
+                                    "metadata": {"name": "prod-us-east"},
+                                }
+                            ),
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(composite=_desired_metric_mapping(status={"clusters": 1}, ready=fnv1.READY_TRUE)),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                    message="Renaming 1 metric(s) and selecting the series of 1 metric(s) on 1 inference cluster(s)",
+                ),
+            ],
+        ),
+    ),
+    Case(
         name="NoClusters",
         reason="With the clusters requirement resolved to none, the mapping isn't Ready and its status counts no clusters.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_metric_mapping()),
+            observed=fnv1.State(composite=_metric_mapping(spec=_rename())),
             required_resources={"clusters": fnv1.Resources()},
         ),
         want=fnv1.RunFunctionResponse(
@@ -155,7 +203,7 @@ COMPOSE_CASES = [
         name="ClustersUnresolved",
         reason="Until the clusters requirement resolves, the mapping waits for it, not Ready and with no status.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_metric_mapping()),
+            observed=fnv1.State(composite=_metric_mapping(spec=_rename())),
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),

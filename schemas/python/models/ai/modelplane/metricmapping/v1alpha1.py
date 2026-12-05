@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, constr
+from pydantic import AwareDatetime, BaseModel, Field, RootModel, constr
 
 from ....io.k8s.apimachinery.pkg.apis.meta import v1
 
@@ -42,7 +42,39 @@ class Crossplane(BaseModel):
     resourceRefs: list[ResourceRef] | None = None
 
 
+class Value(RootModel[constr(min_length=1, max_length=253)]):
+    root: constr(min_length=1, max_length=253)
+
+
 class Label(BaseModel):
+    name: constr(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$', max_length=63)
+    """
+    The label to select on. Not le, quantile, job or instance: the collector folds le and quantile into a histogram's buckets and a summary's quantiles, and moves job and instance off the series, so none of them is there to select on.
+    """
+    operator: Literal['In', 'DoesNotExist']
+    """
+    In keeps series where the label holds one of `values`. A series without the label is dropped. DoesNotExist keeps series without the label. A label with an empty value counts as absent, as it does in Prometheus.
+    """
+    values: list[Value] | None = Field(None, max_length=32, min_length=1)
+    """
+    The values In keeps. None may be empty, since an empty label counts as absent.
+    """
+
+
+class SelectItem(BaseModel):
+    from_: constr(pattern=r'^[a-zA-Z_:][a-zA-Z0-9_:]*$', max_length=255) = Field(
+        ..., alias='from'
+    )
+    """
+    The metric's name as the component emits it, before any built-in or mapping renames it. A histogram is named by its base name, without _count, _sum or _bucket.
+    """
+    labels: list[Label] = Field(..., max_length=16, min_length=1)
+    """
+    The labels a series must satisfy, every one of them, to be kept.
+    """
+
+
+class LabelModel(BaseModel):
     from_: constr(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$', max_length=63) | None = Field(
         None, alias='from'
     )
@@ -64,12 +96,12 @@ class Label(BaseModel):
     """
 
 
-class Metric(BaseModel):
+class TransformItem(BaseModel):
     from_: constr(pattern=r'^[a-zA-Z_:][a-zA-Z0-9_:]*$', max_length=255) = Field(
         ..., alias='from'
     )
     """
-    The metric's name as the component exposes it, matched exactly wherever it appears in the fleet.
+    The metric's name at this point in the collector, matched exactly wherever it appears in the fleet. That is the name the component emits, unless a built-in mapping has already renamed it, in which case it is the built-in's `modelplane_` name.
     A histogram is named by its base name, without the _count, _sum or _bucket a Prometheus query would use: the collector holds it as one metric, and `part` is what reaches into it.
     """
     fromType: Literal['Gauge'] | None = None
@@ -91,7 +123,7 @@ class Metric(BaseModel):
     What the component measures this in, when that isn't the unit the name claims. Modelplane converts to the base unit: millijoules and milliseconds are divided by a thousand, microjoules by a million, nanoseconds by a billion, percent by a hundred, and mebibytes multiplied out to bytes. A histogram is converted whole - its sum, its bounds and its bucket boundaries - so its quantiles come out in the target unit too.
     Percent is for a component that counts a saturation from nought to a hundred where the name says a ratio. Check rather than assume: vLLM publishes kv_cache_usage_perc and the value is a fraction, so a name is no guide.
     """
-    labels: list[Label] | None = Field(None, max_length=16)
+    labels: list[LabelModel] | None = Field(None, max_length=16)
     """
     Labels to set on this metric's series. To fold several metrics into one name, give each its own entry with the same `to` and a different fixed value, such as direction: input and direction: output on modelplane_tokens_total.
     """
@@ -112,7 +144,12 @@ class Spec(BaseModel):
     """
     Configures how Crossplane will reconcile this composite resource
     """
-    metrics: list[Metric] = Field(..., max_length=128, min_length=1)
+    select: list[SelectItem] | None = Field(None, max_length=128, min_length=1)
+    """
+    The metrics to keep only some series of, dropping the rest before anything is renamed. For a component that publishes the same count more than once, such as a total beside a breakdown of it, which would otherwise be summed twice.
+    A selection applies to the metric wherever it appears in the fleet, whichever mapping or `transform` entry reads it afterwards. When several mappings select the same metric, a series is kept only if every one of them keeps it. So one metric can't feed two outputs with different selections: both see only the series all selections keep.
+    """
+    transform: list[TransformItem] | None = Field(None, max_length=128, min_length=1)
     """
     The metrics to rename. Give two components' metrics the same name only if they measure the same thing, and histograms only if their buckets match too. A quantile across mismatched buckets is wrong.
     """
@@ -154,7 +191,7 @@ class MetricMapping(BaseModel):
     spec: Spec
     """
     How one component's metrics become part of the modelplane_* surface. Modelplane renders every MetricMapping into each inference cluster's collector, so a mapping is written once on the control plane and reaches the whole fleet.
-    A mapping naming a component Modelplane already provides renames for is additive: its renames run after the built-in ones, on whatever those left behind. A metric a built-in already renamed no longer answers to the name it was emitted under, so a second mapping selecting on that name matches nothing and the built-in stands. Select on the `modelplane_` name instead to rename one of Modelplane's own.
+    A mapping naming a component Modelplane already provides renames for is additive: its renames run after the built-in ones, on whatever those left behind. A metric a built-in already renamed no longer answers to the name it was emitted under, so a second mapping's rename of that name does nothing and the built-in stands. Name the `modelplane_` name in `transform` instead to rename one of Modelplane's own. Its `select` still applies, because selection runs before any rename, on the name the component emitted.
     """
     status: Status | None = None
 
