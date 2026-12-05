@@ -69,15 +69,15 @@ class NativeBackend:
         selector = {base.LABEL_WORKLOAD: name}
 
         cache_volumes, cache_volume_mounts = base.cache_mounts(replica)
+        port = base.serving_port(replica)
 
         container = {
             "name": "engine",
             "image": engine_container.image,
             "args": list(engine_container.args or []),
-            "ports": base.engine_ports(engine_container),
-            # vLLM tensor parallelism and NIXL KV transfer need a large /dev/shm.
-            "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}, *cache_volume_mounts],
-            "readinessProbe": base.readiness_probe(base.engine_http_port(engine_container)),
+            "ports": base.engine_ports(engine_container, port),
+            **base.engine_template_fields(engine_container, cache_volume_mounts),
+            "readinessProbe": base.engine_readiness_probe(engine_container, port),
         }
         # GPUs bind via DRA: the container references the pod-level claim
         # backed by the member's ResourceClaimTemplate. A Standalone member
@@ -100,16 +100,9 @@ class NativeBackend:
         if security_context:
             container["securityContext"] = security_context
 
-        pod_spec = {
-            "containers": [container, *base.sidecar_containers(member)],
-            "volumes": [{"name": "dshm", "emptyDir": {"medium": "Memory"}}, *cache_volumes],
-        }
+        pod_spec = base.pod_spec(member, container, cache_volumes)
         # Pin to the member's scheduled pool and claim GPUs via DRA.
         base.place_pod(pod_spec, replica, engine, member)
-        tmpl = member.template
-        if tmpl.spec.imagePullSecrets:
-            pod_spec["imagePullSecrets"] = [s.model_dump(exclude_none=True) for s in tmpl.spec.imagePullSecrets]
-
         deployment = {
             "apiVersion": "apps/v1",
             "kind": "Deployment",

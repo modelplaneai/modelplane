@@ -249,7 +249,10 @@ def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
     llm-d's picker sends a request's prefill through a sidecar in the decode
     pod, so a decode pod with no other container serves every request from
     decode alone. Modelplane doesn't know which container is the sidecar, so
-    any container beside the engine counts.
+    any container beside the engine counts, including a native-sidecar init
+    container (restartPolicy: Always), which runs for the pod's life the way
+    llm-d's routing proxy does. A plain init container exits first, so it
+    doesn't count.
     """
     serving = replica.spec.serving
     if not serving or serving.mode != "PrefillDecode":
@@ -260,7 +263,10 @@ def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
     member = base.engine_member(decode, base.ROLE_LEADER) or base.engine_member(decode, base.ROLE_STANDALONE)
     if member is None:
         return False
-    return all(c.name == "engine" for c in member.template.spec.containers)
+    spec = member.template.spec
+    if any(i.restartPolicy == "Always" for i in spec.initContainers or []):
+        return False
+    return all(c.name == "engine" for c in spec.containers)
 
 
 def _default_unified_picker() -> dict[str, Any]:
@@ -376,7 +382,9 @@ def _unified(
     container, config_yaml, secrets = _picker(replica, _unified_epp_config_yaml(block_size))
     selector = {base.LABEL_SERVING: base.serving_label(replica)}
     ns = base.remote_namespace(replica)
-    out["inference-pool"] = base.wrap_object(provider_config, _inference_pool(name, ns, selector))
+    out["inference-pool"] = base.wrap_object(
+        provider_config, _inference_pool(name, ns, selector, base.serving_port(replica))
+    )
     out[base.ROUTE_KEY] = base.wrap_object(provider_config, _http_route(replica, name))
     out.update(_epp_objects(name, ns, provider_config, container, config_yaml, secrets, replica))
     return out
@@ -417,7 +425,9 @@ def _disaggregated(
     # EPP's prefill/decode filters, not for pool membership.
     selector = {base.LABEL_SERVING: base.serving_label(replica)}
     ns = base.remote_namespace(replica)
-    out["inference-pool"] = base.wrap_object(provider_config, _inference_pool(name, ns, selector))
+    out["inference-pool"] = base.wrap_object(
+        provider_config, _inference_pool(name, ns, selector, base.serving_port(replica))
+    )
     out[base.ROUTE_KEY] = base.wrap_object(provider_config, _http_route(replica, name))
     out.update(_epp_objects(name, ns, provider_config, container, config_yaml, secrets, replica))
     return out
@@ -457,14 +467,14 @@ def _label_role(obj: k8sobjv1alpha1.Object, *, role: str) -> None:
         tmpl["labels"][_LABEL_ROLE] = role
 
 
-def _inference_pool(name: str, namespace: str, selector: dict[str, str]) -> dict:
+def _inference_pool(name: str, namespace: str, selector: dict[str, str], port: int) -> dict:
     return {
         "apiVersion": "inference.networking.k8s.io/v1",
         "kind": "InferencePool",
         "metadata": {"name": f"{name}-pool", "namespace": namespace},
         "spec": {
             "selector": {"matchLabels": selector},
-            "targetPorts": [{"number": base.ENGINE_PORT}],
+            "targetPorts": [{"number": port}],
             # Envoy AI Gateway fails closed without a picker whatever the
             # failure mode, so the pool leaves it at its default, FailClose.
             "endpointPickerRef": {

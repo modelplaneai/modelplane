@@ -72,12 +72,11 @@ ROLE_STANDALONE = "Standalone"
 ROLE_LEADER = "Leader"
 ROLE_WORKER = "Worker"
 
-# Mount path the cache PVC is exposed at inside every engine pod. Intrinsic
-# to the cache contract; the deployment points the engine here.
+# The XRDs reserve these volume names and engine mount paths at admission.
+SHM_VOLUME = "dshm"
+SHM_MOUNT_PATH = "/dev/shm"
+CACHE_VOLUME = "model-cache"
 CACHE_MOUNT_PATH = "/mnt/models"
-
-# Volume name shared by the PVC volume and its mount.
-_CACHE_VOLUME = "model-cache"
 
 
 def cache_pvc_name(namespace: str, cache_name: str) -> str:
@@ -105,8 +104,8 @@ def cache_mounts(replica: v1alpha1.ModelReplica) -> tuple[list[dict], list[dict]
     # The PVC is ReadWriteMany, so every pod in the gang shares one read-write
     # mount; the hydration Job populates it once and serving pods read N times.
     return (
-        [{"name": _CACHE_VOLUME, "persistentVolumeClaim": {"claimName": pvc}}],
-        [{"name": _CACHE_VOLUME, "mountPath": CACHE_MOUNT_PATH}],
+        [{"name": CACHE_VOLUME, "persistentVolumeClaim": {"claimName": pvc}}],
+        [{"name": CACHE_VOLUME, "mountPath": CACHE_MOUNT_PATH}],
     )
 
 
@@ -231,9 +230,10 @@ def remote_namespace(replica: v1alpha1.ModelReplica) -> str:
     return resource.child_name(_NS_PREFIX, _namespace(replica.metadata))
 
 
-# Port the engine serves its OpenAI-compatible API on. A contract shared with
-# the ModelEndpoint URLs, so it must not diverge between backends.
-ENGINE_PORT = 8000
+# Port a serving pod receives requests on when serving.port is unset. The
+# InferencePool sends to it, and an engine with no http port of its own serves
+# there.
+DEFAULT_SERVING_PORT = 8000
 
 # The name given to the engine's port. Named because the collector's engine
 # scrape job selects on it: matching by number instead would find a sidecar's
@@ -657,24 +657,65 @@ def sidecar_containers(member: v1alpha1.Member) -> list[dict]:
     return [c.model_dump(exclude_none=True) for c in member.template.spec.containers if c.name != "engine"]
 
 
-def engine_ports(container: v1alpha1.Container) -> list[dict]:
+def pod_spec(member: v1alpha1.Member, engine: dict, cache_volumes: list[dict]) -> dict:
+    """Build the pod fields shared by the workload backends."""
+    template = member.template.spec
+    spec = {
+        "containers": [engine, *sidecar_containers(member)],
+        "volumes": [
+            {"name": SHM_VOLUME, "emptyDir": {"medium": "Memory"}},
+            *cache_volumes,
+            *(volume.model_dump(exclude_none=True) for volume in template.volumes or []),
+        ],
+    }
+    if template.initContainers:
+        spec["initContainers"] = [container.model_dump(exclude_none=True) for container in template.initContainers]
+    if template.imagePullSecrets:
+        spec["imagePullSecrets"] = [secret.model_dump(exclude_none=True) for secret in template.imagePullSecrets]
+    return spec
+
+
+def engine_template_fields(container: v1alpha1.Container, cache_mounts: list[dict]) -> dict:
+    """Merge the engine's mounts and pass through its startup and liveness probes."""
+    return {
+        "volumeMounts": [
+            # vLLM tensor parallelism and NIXL KV transfer need a large /dev/shm.
+            {"name": SHM_VOLUME, "mountPath": SHM_MOUNT_PATH},
+            *cache_mounts,
+            *(mount.model_dump(exclude_none=True) for mount in container.volumeMounts or []),
+        ],
+        **container.model_dump(include={"livenessProbe", "startupProbe"}, exclude_none=True),
+    }
+
+
+def serving_port(replica: v1alpha1.ModelReplica) -> int:
+    """The port the replica's serving pods receive requests on.
+
+    The InferencePool sends every request there, so it's one port for every
+    engine of the replica.
+    """
+    serving = replica.spec.serving
+    if serving and serving.port:
+        return serving.port
+    return DEFAULT_SERVING_PORT
+
+
+def engine_ports(container: v1alpha1.Container, pool_port: int) -> list[dict]:
     """A serving engine container's ports, always including the http port.
 
-    The engine declares its http port when another container takes
-    ENGINE_PORT, as the disaggregation sidecar does on a decode pod; the XRD
-    requires that whenever another container declares 8000. Otherwise the
-    engine serves on ENGINE_PORT.
+    The engine serves on the pool port unless another container takes it. In
+    that case the XRD requires the engine to declare a separate http port.
     """
     ports = declared_ports(container)
     if any(p.get("name") == ENGINE_PORT_NAME for p in ports):
         return ports
-    # An engine that declares ENGINE_PORT without a name serves its API there,
-    # so that port is the http port. The XRD rejects any other name for it.
+    # An engine that declares the serving port without a name serves its API
+    # there, so that port is the http port. The XRD rejects any other name for it.
     for p in ports:
-        if p["containerPort"] == ENGINE_PORT:
+        if p["containerPort"] == pool_port:
             p["name"] = ENGINE_PORT_NAME
             return ports
-    ports.insert(0, {"name": ENGINE_PORT_NAME, "containerPort": ENGINE_PORT})
+    ports.insert(0, {"name": ENGINE_PORT_NAME, "containerPort": pool_port})
     return ports
 
 
@@ -683,15 +724,16 @@ def declared_ports(container: v1alpha1.Container) -> list[dict]:
     return [p.model_dump(exclude_none=True) for p in container.ports or []]
 
 
-def engine_http_port(container: v1alpha1.Container) -> int:
-    """The port a serving engine container serves its API, health and metrics on."""
-    return next(p["containerPort"] for p in engine_ports(container) if p.get("name") == ENGINE_PORT_NAME)
+def engine_readiness_probe(container: v1alpha1.Container, pool_port: int) -> dict:
+    """The readiness probe for a serving engine container.
 
-
-def readiness_probe(port: int) -> dict:
-    """The readiness probe for a serving engine container on its http port."""
+    Use the engine's probe if set. Otherwise send GET /health to its http port.
+    """
+    if container.readinessProbe:
+        return container.readinessProbe.model_dump(exclude_none=True)
+    http = next(p["containerPort"] for p in engine_ports(container, pool_port) if p.get("name") == ENGINE_PORT_NAME)
     return {
-        "httpGet": {"path": "/health", "port": port},
+        "httpGet": {"path": "/health", "port": http},
         "initialDelaySeconds": 30,
         "periodSeconds": 10,
         # Kubernetes defaults the probe timeout to 1s. Some engines' /health

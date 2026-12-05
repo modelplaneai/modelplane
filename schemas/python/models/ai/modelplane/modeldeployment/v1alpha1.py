@@ -118,6 +118,31 @@ class EnvItem(BaseModel):
     valueFrom: ValueFrom | None = None
 
 
+class Grpc(BaseModel):
+    port: conint(ge=1, le=65535)
+    service: str | None = None
+
+
+class HttpGet(BaseModel):
+    path: constr(pattern=r'^/') | None = None
+    port: int | str
+
+
+class TcpSocket(BaseModel):
+    port: int | str
+
+
+class LivenessProbe(BaseModel):
+    failureThreshold: conint(ge=1) | None = None
+    grpc: Grpc | None = None
+    httpGet: HttpGet | None = None
+    initialDelaySeconds: conint(ge=0) | None = None
+    periodSeconds: conint(ge=1) | None = None
+    successThreshold: conint(ge=1) | None = None
+    tcpSocket: TcpSocket | None = None
+    timeoutSeconds: conint(ge=1) | None = None
+
+
 class Port(BaseModel):
     containerPort: conint(ge=1, le=65535)
     """
@@ -130,20 +155,6 @@ class Port(BaseModel):
     """
     Port name. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics.
     """
-
-
-class Grpc(BaseModel):
-    port: int
-    service: str | None = None
-
-
-class HttpGet(BaseModel):
-    path: str | None = None
-    port: int | str
-
-
-class TcpSocket(BaseModel):
-    port: int | str
 
 
 class ReadinessProbe(BaseModel):
@@ -160,6 +171,34 @@ class ReadinessProbe(BaseModel):
 class Resources(BaseModel):
     limits: dict[str, int | str] | None = Field(None, max_length=3)
     requests: dict[str, int | str] | None = Field(None, max_length=3)
+
+
+class StartupProbe(BaseModel):
+    failureThreshold: conint(ge=1) | None = None
+    grpc: Grpc | None = None
+    httpGet: HttpGet | None = None
+    initialDelaySeconds: conint(ge=0) | None = None
+    periodSeconds: conint(ge=1) | None = None
+    successThreshold: conint(ge=1) | None = None
+    tcpSocket: TcpSocket | None = None
+    timeoutSeconds: conint(ge=1) | None = None
+
+
+class VolumeMount(BaseModel):
+    mountPath: constr(
+        pattern=r'^/$|^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$',
+        min_length=1,
+        max_length=4096,
+    )
+    """
+    An absolute, normalised path, with no trailing slash and no empty, '.' or '..' segment.
+    """
+    mountPropagation: Literal['None', 'HostToContainer', 'Bidirectional'] | None = None
+    name: constr(min_length=1, max_length=63)
+    readOnly: bool | None = None
+    recursiveReadOnly: Literal['Disabled', 'IfPossible', 'Enabled'] | None = None
+    subPath: constr(max_length=4096) | None = None
+    subPathExpr: constr(max_length=4096) | None = None
 
 
 class Container(BaseModel):
@@ -180,6 +219,10 @@ class Container(BaseModel):
     """
     Container image.
     """
+    livenessProbe: LivenessProbe | None = None
+    """
+    How Kubernetes checks whether to restart the container.
+    """
     name: constr(
         pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
     )
@@ -188,15 +231,23 @@ class Container(BaseModel):
     """
     ports: list[Port] | None = Field(None, max_length=8)
     """
-    Ports the container listens on. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on 8000, and an unnamed port 8000 is its "http" port. A container in front of the engine declares 8000, and the engine then declares its "http" port elsewhere. A Worker's ports pass through as written.
+    Ports the container listens on. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports pass through as written.
     """
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that a container beside the engine is ready, such as a sidecar on port 8000. The engine container can't set one: Modelplane probes the engine on its http port.
+    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
     """
     resources: Resources | None = None
     """
     CPU and memory requests and limits. On the engine container, Modelplane adds the member's device claim beside them.
+    """
+    startupProbe: StartupProbe | None = None
+    """
+    How Kubernetes checks whether the container has started.
+    """
+    volumeMounts: list[VolumeMount] | None = Field(None, max_length=64)
+    """
+    Volume mounts for this container.
     """
 
 
@@ -204,14 +255,93 @@ class ImagePullSecret(BaseModel):
     name: str
 
 
+class InitContainer(BaseModel):
+    args: list[str] | None = None
+    """
+    Container args, passed through to the serving engine. Includes the model identifier (e.g. --model=...) and any parallelism flags.
+    Pass --served-model-name $(MODELPLANE_SERVED_MODEL_NAME), the variable Modelplane injects, so the engine answers to the name a gateway routes to. An engine started under a literal name may return a 404 for every request.
+    """
+    command: list[str] | None = None
+    """
+    Container entrypoint override, passed through verbatim. For a Leader or Worker, the command owns cross-node coordination: it addresses the leader through $(MODELPLANE_LEADER_ADDRESS), which Modelplane injects into every engine container on either stack. The pod's rank (0 for the Leader, 1..worker.nodes for followers) comes from $(MODELPLANE_RANK) on a Standard cluster; on Dynamo the command derives it from Grove's GROVE_PCLQ_POD_INDEX, since Grove exposes no group-wide pod index yet.
+    """
+    env: list[EnvItem] | None = None
+    """
+    Environment variables. Supports valueFrom.secretKeyRef / configMapKeyRef for secrets and config (like HF_TOKEN), and valueFrom.fieldRef for pod fields (e.g. status.podIP for vLLM's VLLM_HOST_IP on multi-NIC nodes).
+    """
+    image: constr(min_length=1)
+    """
+    Container image.
+    """
+    livenessProbe: LivenessProbe | None = None
+    """
+    How Kubernetes checks whether to restart the container.
+    """
+    name: constr(
+        pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
+    )
+    """
+    Container name. The container named "engine" is the inference engine.
+    """
+    ports: list[Port] | None = Field(None, max_length=8)
+    """
+    Ports the container listens on. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports pass through as written.
+    """
+    readinessProbe: ReadinessProbe | None = None
+    """
+    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    """
+    resources: Resources | None = None
+    """
+    CPU and memory requests and limits. On the engine container, Modelplane adds the member's device claim beside them.
+    """
+    restartPolicy: Literal['Always'] | None = None
+    """
+    Set Always to run this init container as a native sidecar.
+    """
+    startupProbe: StartupProbe | None = None
+    """
+    How Kubernetes checks whether the container has started.
+    """
+    volumeMounts: list[VolumeMount] | None = Field(None, max_length=64)
+    """
+    Volume mounts for this container.
+    """
+
+
+class Volume(BaseModel):
+    configMap: dict[str, Any] | None = None
+    csi: dict[str, Any] | None = None
+    downwardAPI: dict[str, Any] | None = None
+    emptyDir: dict[str, Any] | None = None
+    ephemeral: dict[str, Any] | None = None
+    hostPath: dict[str, Any] | None = None
+    image: dict[str, Any] | None = None
+    name: constr(
+        pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
+    )
+    nfs: dict[str, Any] | None = None
+    persistentVolumeClaim: dict[str, Any] | None = None
+    projected: dict[str, Any] | None = None
+    secret: dict[str, Any] | None = None
+
+
 class Spec(BaseModel):
     containers: list[Container] = Field(..., max_length=8, min_length=1)
     """
-    Containers for the engine pod. Exactly one is named "engine", the inference engine. The others run beside it, such as a routing sidecar. Modelplane adds device claims, MODELPLANE_ environment, ModelCache mounts, /dev/shm and the readiness probe to the engine container only.
+    Containers for the engine pod. Exactly one is named "engine", the inference engine. The others run beside it, such as a routing sidecar. Modelplane adds device claims, MODELPLANE_ environment, ModelCache mounts, /dev/shm and a default readiness probe to the engine container only.
     """
     imagePullSecrets: list[ImagePullSecret] | None = None
     """
     Image pull secrets for private registries (NGC etc.).
+    """
+    initContainers: list[InitContainer] | None = Field(None, max_length=8)
+    """
+    Init containers in pod startup order.
+    """
+    volumes: list[Volume] | None = Field(None, max_length=64)
+    """
+    Additional Kubernetes volumes for the pod.
     """
 
 
@@ -324,6 +454,10 @@ class Serving(BaseModel):
     mode: Literal['Unified', 'PrefillDecode']
     """
     Unified serves prefill and decode on one engine. PrefillDecode splits them across two engines, each marking its phase as Prefill or Decode.
+    """
+    port: conint(ge=1, le=65535) | None = 8000
+    """
+    The port every serving pod receives requests on, where the InferencePool sends them. The engine serves its API there unless a container in front of it, such as a sidecar, declares this port. Defaults to 8000.
     """
     router: Literal['EndpointPicker'] | None = None
     """

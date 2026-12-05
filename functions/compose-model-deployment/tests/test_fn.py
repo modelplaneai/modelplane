@@ -350,7 +350,7 @@ def _composed_replica(
     if model_cache is not None:
         spec["modelCacheRef"] = {"name": model_cache}
     if serving_mode is not None:
-        serving: dict[str, Any] = {"mode": serving_mode}
+        serving: dict[str, Any] = {"mode": serving_mode, "port": 8000}
         if endpoint_picker is not None:
             serving["router"] = "EndpointPicker"
             serving["endpointPicker"] = endpoint_picker
@@ -2201,8 +2201,8 @@ COMPOSE_CASES = [
     ComposeCase(
         name="PrefillDecode",
         reason=(
-            "A PrefillDecode deployment copies its serving mode, endpoint picker, each engine's phase, and the "
-            "containers beside its engines onto the replica."
+            "A PrefillDecode deployment copies its serving mode, default port, endpoint picker, each engine's phase, "
+            "and the containers beside its engines onto the replica."
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
@@ -2687,6 +2687,239 @@ COMPOSE_CASES = [
                         sidecar=None,
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL,
+                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
+                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Scheduling",
+                    message="Created 0 of 1 replicas",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # The XR and replica are written inline because only this case sets
+    # volumes, init containers and probes on the member template.
+    ComposeCase(
+        name="MemberTemplateFields",
+        reason=(
+            "A member template's volumes, init containers and probes pass through to the replica as written, "
+            "beside the served model name Modelplane adds."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=fnv1.Resource(
+                    resource=resource.dict_to_struct(
+                        v1alpha1.ModelDeployment(
+                            metadata=metav1.ObjectMeta(name="my-model", namespace="ml-team"),
+                            spec=v1alpha1.SpecModel2(
+                                replicas=1,
+                                template=v1alpha1.TemplateModel1(
+                                    spec=v1alpha1.SpecModel1(
+                                        engines=[
+                                            v1alpha1.Engine(
+                                                name="main",
+                                                members=[
+                                                    v1alpha1.Member(
+                                                        role="Standalone",
+                                                        nodeSelector=v1alpha1.NodeSelector(
+                                                            devices=[
+                                                                v1alpha1.Device(
+                                                                    name="gpu",
+                                                                    count=1,
+                                                                    selectors=[
+                                                                        v1alpha1.Selector(
+                                                                            cel='device.driver == "gpu.nvidia.com"'
+                                                                        )
+                                                                    ],
+                                                                ),
+                                                            ],
+                                                        ),
+                                                        template=v1alpha1.Template(
+                                                            spec=v1alpha1.Spec(
+                                                                volumes=[
+                                                                    v1alpha1.Volume(
+                                                                        name="scratch", emptyDir={"sizeLimit": "1Gi"}
+                                                                    )
+                                                                ],
+                                                                initContainers=[
+                                                                    v1alpha1.InitContainer(
+                                                                        name="stage",
+                                                                        image="example.com/stage:1",
+                                                                        volumeMounts=[
+                                                                            v1alpha1.VolumeMount(
+                                                                                name="model-cache",
+                                                                                mountPath="/mnt/models",
+                                                                            )
+                                                                        ],
+                                                                    ),
+                                                                ],
+                                                                containers=[
+                                                                    v1alpha1.Container(
+                                                                        name="engine",
+                                                                        image="example.com/engine:1",
+                                                                        volumeMounts=[
+                                                                            v1alpha1.VolumeMount(
+                                                                                name="scratch", mountPath="/scratch"
+                                                                            )
+                                                                        ],
+                                                                        readinessProbe=v1alpha1.ReadinessProbe(
+                                                                            httpGet=v1alpha1.HttpGet(
+                                                                                path="/ready", port="http"
+                                                                            )
+                                                                        ),
+                                                                        livenessProbe=v1alpha1.LivenessProbe(
+                                                                            httpGet=v1alpha1.HttpGet(
+                                                                                path="/live", port="http"
+                                                                            )
+                                                                        ),
+                                                                        startupProbe=v1alpha1.StartupProbe(
+                                                                            tcpSocket=v1alpha1.TcpSocket(port="http")
+                                                                        ),
+                                                                    ),
+                                                                ],
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                            ),
+                        ).model_dump(exclude_none=True, mode="json", by_alias=True)
+                    )
+                ),
+            ),
+            required_resources={
+                "clusters": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a",
+                            ready=True,
+                            gateway_hostname="cluster.clusters.example.com",
+                            nodes=2,
+                            cache_storage=False,
+                            placement_labels=None,
+                        )
+                    ]
+                ),
+                "all-replicas": fnv1.Resources(),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
+                resources={
+                    "replica-cluster-a-0": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "modelplane.ai/v1alpha1",
+                                "kind": "ModelReplica",
+                                "metadata": {
+                                    "name": "my-model-5ab63",
+                                    "namespace": "ml-team",
+                                    "labels": {
+                                        "modelplane.ai/deployment": "my-model",
+                                        "modelplane.ai/cluster": "cluster-a",
+                                        "modelplane.ai/replica-index": "0",
+                                    },
+                                },
+                                "spec": {
+                                    "clusterName": "cluster-a",
+                                    "engines": [
+                                        {
+                                            "name": "main",
+                                            "copies": 1,
+                                            "members": [
+                                                {
+                                                    "role": "Standalone",
+                                                    "nodePoolName": "default",
+                                                    "deviceRequests": [
+                                                        {
+                                                            "name": "gpu",
+                                                            "deviceClassName": "gpu.nvidia.com",
+                                                            "count": 1,
+                                                            "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}],
+                                                        }
+                                                    ],
+                                                    "template": {
+                                                        "spec": {
+                                                            "volumes": [
+                                                                {"name": "scratch", "emptyDir": {"sizeLimit": "1Gi"}}
+                                                            ],
+                                                            "initContainers": [
+                                                                {
+                                                                    "name": "stage",
+                                                                    "image": "example.com/stage:1",
+                                                                    "volumeMounts": [
+                                                                        {
+                                                                            "name": "model-cache",
+                                                                            "mountPath": "/mnt/models",
+                                                                        }
+                                                                    ],
+                                                                },
+                                                            ],
+                                                            "containers": [
+                                                                {
+                                                                    "name": "engine",
+                                                                    "image": "example.com/engine:1",
+                                                                    "env": [
+                                                                        {
+                                                                            "name": "MODELPLANE_SERVED_MODEL_NAME",
+                                                                            "value": "ml-team/my-model",
+                                                                        }
+                                                                    ],
+                                                                    "volumeMounts": [
+                                                                        {"name": "scratch", "mountPath": "/scratch"}
+                                                                    ],
+                                                                    "readinessProbe": {
+                                                                        "httpGet": {"path": "/ready", "port": "http"}
+                                                                    },
+                                                                    "livenessProbe": {
+                                                                        "httpGet": {"path": "/live", "port": "http"}
+                                                                    },
+                                                                    "startupProbe": {"tcpSocket": {"port": "http"}},
+                                                                },
+                                                            ],
+                                                        },
+                                                    },
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            }
+                        ),
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },

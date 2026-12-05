@@ -101,26 +101,37 @@ class EnvItem(BaseModel):
     valueFrom: ValueFrom | None = None
 
 
+class Grpc(BaseModel):
+    port: conint(ge=1, le=65535)
+    service: str | None = None
+
+
+class HttpGet(BaseModel):
+    path: constr(pattern=r'^/') | None = None
+    port: int | str
+
+
+class TcpSocket(BaseModel):
+    port: int | str
+
+
+class LivenessProbe(BaseModel):
+    failureThreshold: conint(ge=1) | None = None
+    grpc: Grpc | None = None
+    httpGet: HttpGet | None = None
+    initialDelaySeconds: conint(ge=0) | None = None
+    periodSeconds: conint(ge=1) | None = None
+    successThreshold: conint(ge=1) | None = None
+    tcpSocket: TcpSocket | None = None
+    timeoutSeconds: conint(ge=1) | None = None
+
+
 class Port(BaseModel):
     containerPort: conint(ge=1, le=65535)
     name: (
         constr(pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=15)
         | None
     ) = None
-
-
-class Grpc(BaseModel):
-    port: int
-    service: str | None = None
-
-
-class HttpGet(BaseModel):
-    path: str | None = None
-    port: int | str
-
-
-class TcpSocket(BaseModel):
-    port: int | str
 
 
 class ReadinessProbe(BaseModel):
@@ -139,22 +150,62 @@ class Resources(BaseModel):
     requests: dict[str, int | str] | None = Field(None, max_length=3)
 
 
+class StartupProbe(BaseModel):
+    failureThreshold: conint(ge=1) | None = None
+    grpc: Grpc | None = None
+    httpGet: HttpGet | None = None
+    initialDelaySeconds: conint(ge=0) | None = None
+    periodSeconds: conint(ge=1) | None = None
+    successThreshold: conint(ge=1) | None = None
+    tcpSocket: TcpSocket | None = None
+    timeoutSeconds: conint(ge=1) | None = None
+
+
+class VolumeMount(BaseModel):
+    mountPath: constr(
+        pattern=r'^/$|^(/([^/.][^/]*|\.[^/.][^/]*|\.\.[^/]+))+$',
+        min_length=1,
+        max_length=4096,
+    )
+    """
+    An absolute, normalised path, with no trailing slash and no empty, '.' or '..' segment.
+    """
+    mountPropagation: Literal['None', 'HostToContainer', 'Bidirectional'] | None = None
+    name: constr(min_length=1, max_length=63)
+    readOnly: bool | None = None
+    recursiveReadOnly: Literal['Disabled', 'IfPossible', 'Enabled'] | None = None
+    subPath: constr(max_length=4096) | None = None
+    subPathExpr: constr(max_length=4096) | None = None
+
+
 class Container(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
     image: constr(min_length=1)
+    livenessProbe: LivenessProbe | None = None
+    """
+    How Kubernetes checks whether to restart the container.
+    """
     name: constr(
         pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
     )
     ports: list[Port] | None = Field(None, max_length=8)
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that a container beside the engine is ready, such as a sidecar on port 8000. The engine container can't set one: Modelplane probes the engine on its http port.
+    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
     """
     resources: Resources | None = None
     """
     CPU and memory requests and limits. On the engine container, Modelplane adds the member's device claim beside them.
+    """
+    startupProbe: StartupProbe | None = None
+    """
+    How Kubernetes checks whether the container has started.
+    """
+    volumeMounts: list[VolumeMount] | None = Field(None, max_length=64)
+    """
+    Volume mounts for this container.
     """
 
 
@@ -162,9 +213,69 @@ class ImagePullSecret(BaseModel):
     name: str
 
 
+class InitContainer(BaseModel):
+    args: list[str] | None = None
+    command: list[str] | None = None
+    env: list[EnvItem] | None = None
+    image: constr(min_length=1)
+    livenessProbe: LivenessProbe | None = None
+    """
+    How Kubernetes checks whether to restart the container.
+    """
+    name: constr(
+        pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
+    )
+    ports: list[Port] | None = Field(None, max_length=8)
+    readinessProbe: ReadinessProbe | None = None
+    """
+    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    """
+    resources: Resources | None = None
+    """
+    CPU and memory requests and limits. On the engine container, Modelplane adds the member's device claim beside them.
+    """
+    restartPolicy: Literal['Always'] | None = None
+    """
+    Set Always to run this init container as a native sidecar.
+    """
+    startupProbe: StartupProbe | None = None
+    """
+    How Kubernetes checks whether the container has started.
+    """
+    volumeMounts: list[VolumeMount] | None = Field(None, max_length=64)
+    """
+    Volume mounts for this container.
+    """
+
+
+class Volume(BaseModel):
+    configMap: dict[str, Any] | None = None
+    csi: dict[str, Any] | None = None
+    downwardAPI: dict[str, Any] | None = None
+    emptyDir: dict[str, Any] | None = None
+    ephemeral: dict[str, Any] | None = None
+    hostPath: dict[str, Any] | None = None
+    image: dict[str, Any] | None = None
+    name: constr(
+        pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', min_length=1, max_length=63
+    )
+    nfs: dict[str, Any] | None = None
+    persistentVolumeClaim: dict[str, Any] | None = None
+    projected: dict[str, Any] | None = None
+    secret: dict[str, Any] | None = None
+
+
 class Spec(BaseModel):
     containers: list[Container] = Field(..., max_length=8, min_length=1)
     imagePullSecrets: list[ImagePullSecret] | None = None
+    initContainers: list[InitContainer] | None = Field(None, max_length=8)
+    """
+    Init containers in pod startup order.
+    """
+    volumes: list[Volume] | None = Field(None, max_length=64)
+    """
+    Additional Kubernetes volumes for the pod.
+    """
 
 
 class Template(BaseModel):
@@ -235,6 +346,10 @@ class EndpointPicker(BaseModel):
 class Serving(BaseModel):
     endpointPicker: EndpointPicker | None = None
     mode: Literal['Unified', 'PrefillDecode'] | None = 'Unified'
+    port: conint(ge=1, le=65535) | None = 8000
+    """
+    The port every serving pod receives requests on, where the InferencePool sends them. The engine serves its API there unless a container in front of it, such as a sidecar, declares this port. Defaults to 8000.
+    """
     router: Literal['EndpointPicker'] | None = None
 
 

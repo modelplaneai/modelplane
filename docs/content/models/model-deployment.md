@@ -13,7 +13,9 @@ cluster.
 Modelplane is unopinionated about the engine itself. You bring the container and
 its flags, and Modelplane shapes a serving topology around it. The engine flags
 you write carry parallelism, quantization, and KV transfer, never injected by
-Modelplane.
+Modelplane. By default Modelplane expects the engine to serve on port 8000 and
+answer `GET /health` once it's ready. For an engine that doesn't, see
+[Engine port and readiness](#engine-port-and-readiness).
 
 As with a Kubernetes Deployment, `spec.replicas` sets the replica count and
 `spec.template` describes each replica. Labels for the composed ModelReplicas
@@ -120,6 +122,64 @@ runtime. vLLM's `NixlConnector` (and SGLang's NIXL transfer backend) import the
 `nixl` package. On an image without it, the engines crash at startup with
 `NIXL is not available`. Recent vanilla `vllm/vllm-openai` images include NIXL,
 so pin a current tag rather than an old one.
+
+## Engine port and readiness
+
+A serving pod receives requests on port 8000 by default. Set `serving.port` to
+change it. Modelplane checks readiness with `GET /health` on the engine's `http`
+port, which is the serving port by default. If the engine reports readiness
+elsewhere, set a `readinessProbe` on the engine container. It replaces
+Modelplane's check. Kubernetes supplies defaults for omitted fields, so the
+timeout is 1 second unless you set `timeoutSeconds`. This engine listens on 8080 and
+answers `/v1/models` once it's ready:
+
+```yaml {nocopy=true}
+serving:
+  port: 8080
+engines:
+- name: main
+  members:
+  - role: Standalone
+    template:
+      spec:
+        containers:
+        - name: engine
+          image: registry.example.com/my-engine:1.0
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: http
+```
+
+`serving.port` is where the InferencePool sends requests for every engine of
+the deployment. When a container in front of the engine, such as the llm-d
+sidecar, declares that port, the engine serves elsewhere, as
+[Ports]({{< ref "routing.md#ports" >}}) describes.
+
+## Member volumes and init containers
+
+Set `volumes` and `initContainers` under a member's `template.spec`. Use
+`volumeMounts` on the engine, sidecars, or init containers to mount volumes.
+Modelplane reserves the volume names `dshm` and `model-cache`. On the engine
+container it reserves the mount paths `/dev/shm` and `/mnt/models` and every
+path under them. Every container's mount paths, init containers included, must
+be absolute and normalised, with no trailing slash, `//`, `.` or `..`. Any
+container can mount Modelplane's volumes by name. When the deployment
+references a ModelCache, an init container can mount `model-cache` to stage
+weights.
+
+Use `livenessProbe` to restart an unhealthy container and `startupProbe` to
+give a slow engine time to start. Each probe, including `readinessProbe`, takes
+exactly one of `httpGet`, `tcpSocket`, or `grpc`, and an engine probe may name
+only a port the engine declares, or `http` on a Standalone or Leader member. An init container can use probes
+when it runs as a native sidecar with `restartPolicy: Always`.
+
+Modelplane trusts ModelDeployment authors with what the template schema admits.
+A template volume sets exactly one of these sources: `emptyDir`, `hostPath`,
+`persistentVolumeClaim`, `configMap`, `secret`, `ephemeral`, `csi`, `image`,
+`nfs`, `projected` or `downwardAPI`. `hostPath` is included, so anyone who can
+create a ModelDeployment can mount a node path into its pods.
+The container schema excludes security contexts and host ports.
 
 ## Requesting GPUs
 
