@@ -6154,6 +6154,752 @@ BUILD_CASES = [
             "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
         },
     ),
+    # The workload is written inline because its helper has no initContainers,
+    # which only the template fields cases set.
+    BuildCase(
+        name="StandaloneTemplateFields",
+        reason=(
+            "A Standalone member's volumes, init containers, sidecar mounts and probes "
+            "merge into its Deployment after the volumes and mounts Modelplane manages."
+        ),
+        backend=native.NativeBackend(),
+        replica=_replica(
+            name="r",
+            namespace="ml-team",
+            cluster_name="cluster-a",
+            labels=None,
+            model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
+            serving=None,
+            engines=[
+                v1alpha1.Engine(
+                    name="main",
+                    copies=1,
+                    members=[
+                        v1alpha1.Member(
+                            role="Standalone",
+                            nodePoolName="frontier",
+                            deviceRequests=[
+                                v1alpha1.DeviceRequest(
+                                    name="gpu",
+                                    deviceClassName="gpu.nvidia.com",
+                                    count=1,
+                                    selectors=[
+                                        v1alpha1.Selector(
+                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                                        )
+                                    ],
+                                )
+                            ],
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[
+                                        v1alpha1.Container(
+                                            name="engine",
+                                            image="example.com/engine:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="scratch", mountPath="/scratch")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                httpGet=v1alpha1.HttpGet(path="/live", port=8080)
+                                            ),
+                                            startupProbe=v1alpha1.StartupProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=8080), failureThreshold=30
+                                            ),
+                                        ),
+                                        v1alpha1.Container(
+                                            name="router",
+                                            image="example.com/router:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="dshm", mountPath="/dev/shm")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=9000)
+                                            ),
+                                        ),
+                                    ],
+                                    volumes=[v1alpha1.Volume(name="scratch", emptyDir={"sizeLimit": "1Gi"})],
+                                    initContainers=[
+                                        v1alpha1.InitContainer(
+                                            name="stage",
+                                            image="example.com/stage:1",
+                                            volumeMounts=[
+                                                v1alpha1.VolumeMount(
+                                                    name="model-cache", mountPath="/mnt/models", readOnly=True
+                                                ),
+                                                v1alpha1.VolumeMount(name="scratch", mountPath="/scratch"),
+                                            ],
+                                        ),
+                                        v1alpha1.InitContainer(
+                                            name="monitor",
+                                            image="example.com/monitor:1",
+                                            restartPolicy="Always",
+                                            readinessProbe=v1alpha1.ReadinessProbe(grpc=v1alpha1.Grpc(port=9001)),
+                                        ),
+                                    ],
+                                )
+                            ),
+                        )
+                    ],
+                )
+            ],
+        ),
+        provider_config="cluster-a-pc",
+        serving_label="r",
+        stack="Standard",
+        want={
+            "workload-native-main": {
+                "spec": {
+                    "forProvider": {
+                        "manifest": {
+                            "apiVersion": "apps/v1",
+                            "kind": "Deployment",
+                            "metadata": {"name": "r-main-bb4e3", "namespace": "mp-ml-team-51733"},
+                            "spec": {
+                                "replicas": 1,
+                                "selector": {"matchLabels": {"modelplane.ai/workload": "r-main-bb4e3"}},
+                                "strategy": {
+                                    "type": "RollingUpdate",
+                                    "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+                                },
+                                "template": {
+                                    "metadata": {
+                                        "labels": {
+                                            "modelplane.ai/engine": "main",
+                                            "modelplane.ai/role": "Standalone",
+                                            "modelplane.ai/serving": "r",
+                                            "modelplane.ai/workload": "r-main-bb4e3",
+                                        }
+                                    },
+                                    "spec": {
+                                        "containers": [
+                                            {
+                                                "name": "engine",
+                                                "image": "example.com/engine:1",
+                                                "args": [],
+                                                "ports": [{"name": "http", "containerPort": 8000}],
+                                                "volumeMounts": [
+                                                    {"name": "dshm", "mountPath": "/dev/shm"},
+                                                    {"name": "model-cache", "mountPath": "/mnt/models"},
+                                                    {"mountPath": "/scratch", "name": "scratch"},
+                                                ],
+                                                "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
+                                                "startupProbe": {"failureThreshold": 30, "tcpSocket": {"port": 8080}},
+                                                "readinessProbe": {
+                                                    "httpGet": {"path": "/health", "port": 8000},
+                                                    "initialDelaySeconds": 30,
+                                                    "periodSeconds": 10,
+                                                    "timeoutSeconds": 5,
+                                                },
+                                                "resources": {"claims": [{"name": "devices"}]},
+                                                "env": [{"name": "HF_HUB_CACHE", "value": "/mnt/models"}],
+                                            },
+                                            {
+                                                "image": "example.com/router:1",
+                                                "livenessProbe": {"tcpSocket": {"port": 9000}},
+                                                "name": "router",
+                                                "volumeMounts": [{"mountPath": "/dev/shm", "name": "dshm"}],
+                                            },
+                                        ],
+                                        "volumes": [
+                                            {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+                                            {
+                                                "name": "model-cache",
+                                                "persistentVolumeClaim": {"claimName": "modelcache-ml-team-qwen-17db2"},
+                                            },
+                                            {"emptyDir": {"sizeLimit": "1Gi"}, "name": "scratch"},
+                                        ],
+                                        "initContainers": [
+                                            {
+                                                "image": "example.com/stage:1",
+                                                "name": "stage",
+                                                "volumeMounts": [
+                                                    {
+                                                        "mountPath": "/mnt/models",
+                                                        "name": "model-cache",
+                                                        "readOnly": True,
+                                                    },
+                                                    {"mountPath": "/scratch", "name": "scratch"},
+                                                ],
+                                            },
+                                            {
+                                                "image": "example.com/monitor:1",
+                                                "name": "monitor",
+                                                "readinessProbe": {"grpc": {"port": 9001}},
+                                                "restartPolicy": "Always",
+                                            },
+                                        ],
+                                        "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                        "resourceClaims": [
+                                            {
+                                                "name": "devices",
+                                                "resourceClaimTemplateName": "r-main-standalone-devices-f456f",
+                                            }
+                                        ],
+                                        "tolerations": [
+                                            {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                            {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                            {"key": "modelplane.ai/cpu", "operator": "Exists", "effect": "NoSchedule"},
+                                        ],
+                                    },
+                                },
+                            },
+                        }
+                    },
+                    "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
+                    "readiness": {
+                        "celQuery": 'has(object.status) && has(object.status.conditions) && object.status.conditions.exists(c, c.type == "Available" && c.status == "True") && has(object.status.readyReplicas) && object.status.readyReplicas >= object.spec.replicas && has(object.status.observedGeneration) && object.status.observedGeneration == object.metadata.generation && has(object.status.updatedReplicas) && object.status.updatedReplicas >= object.spec.replicas && has(object.status.replicas) && object.status.replicas == object.status.updatedReplicas',
+                        "policy": "DeriveFromCelQuery",
+                    },
+                    "watch": True,
+                }
+            },
+            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+        },
+    ),
+    BuildCase(
+        name="GroveWorkerTemplateFields",
+        reason=(
+            "A Worker member's volumes, init containers, sidecar mounts and probes "
+            "merge into its PodCliqueSet clique after the volumes and mounts Modelplane manages."
+        ),
+        backend=grove.GroveBackend(),
+        replica=_replica(
+            name="r",
+            namespace="ml-team",
+            cluster_name="cluster-a",
+            labels=None,
+            model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
+            serving=None,
+            engines=[
+                v1alpha1.Engine(
+                    name="main",
+                    copies=1,
+                    members=[
+                        v1alpha1.Member(
+                            role="Leader",
+                            nodePoolName="frontier",
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[v1alpha1.Container(name="engine", image="example.com/engine:1")]
+                                )
+                            ),
+                        ),
+                        v1alpha1.Member(
+                            role="Worker",
+                            nodePoolName="frontier",
+                            deviceRequests=[
+                                v1alpha1.DeviceRequest(
+                                    name="gpu",
+                                    deviceClassName="gpu.nvidia.com",
+                                    count=1,
+                                    selectors=[
+                                        v1alpha1.Selector(
+                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                                        )
+                                    ],
+                                )
+                            ],
+                            worker=v1alpha1.Worker(nodes=1),
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[
+                                        v1alpha1.Container(
+                                            name="engine",
+                                            image="example.com/engine:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="scratch", mountPath="/scratch")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                httpGet=v1alpha1.HttpGet(path="/live", port=8080)
+                                            ),
+                                            startupProbe=v1alpha1.StartupProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=8080), failureThreshold=30
+                                            ),
+                                        ),
+                                        v1alpha1.Container(
+                                            name="router",
+                                            image="example.com/router:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="dshm", mountPath="/dev/shm")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=9000)
+                                            ),
+                                        ),
+                                    ],
+                                    volumes=[v1alpha1.Volume(name="scratch", emptyDir={"sizeLimit": "1Gi"})],
+                                    initContainers=[
+                                        v1alpha1.InitContainer(
+                                            name="stage",
+                                            image="example.com/stage:1",
+                                            volumeMounts=[
+                                                v1alpha1.VolumeMount(
+                                                    name="model-cache", mountPath="/mnt/models", readOnly=True
+                                                ),
+                                                v1alpha1.VolumeMount(name="scratch", mountPath="/scratch"),
+                                            ],
+                                        ),
+                                        v1alpha1.InitContainer(
+                                            name="monitor",
+                                            image="example.com/monitor:1",
+                                            restartPolicy="Always",
+                                            readinessProbe=v1alpha1.ReadinessProbe(grpc=v1alpha1.Grpc(port=9001)),
+                                        ),
+                                    ],
+                                )
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        ),
+        provider_config="cluster-a-pc",
+        serving_label="r",
+        stack="Dynamo",
+        want={
+            "workload-grove-main": _pod_clique_set(
+                name="r-main-bb4e3",
+                cliques=[
+                    {
+                        "name": "leader",
+                        "labels": {
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/role": "Leader",
+                            "modelplane.ai/serving": "r",
+                            "kai.scheduler/queue": "modelplane",
+                            "modelplane.ai/clique-role": "leader",
+                        },
+                        "spec": {
+                            "roleName": "leader",
+                            "replicas": 1,
+                            "minAvailable": 1,
+                            "podSpec": {
+                                "containers": [
+                                    {
+                                        "name": "engine",
+                                        "image": "example.com/engine:1",
+                                        "volumeMounts": [
+                                            {"name": "dshm", "mountPath": "/dev/shm"},
+                                            {"name": "model-cache", "mountPath": "/mnt/models"},
+                                        ],
+                                        "env": [
+                                            {
+                                                "name": "MODELPLANE_LEADER_ADDRESS",
+                                                "value": "$(GROVE_PCSG_NAME)-$(GROVE_PCSG_INDEX)-leader-0.$(GROVE_HEADLESS_SERVICE)",
+                                            },
+                                            {"name": "HF_HUB_CACHE", "value": "/mnt/models"},
+                                            {
+                                                "name": "MX_SERVER_ADDRESS",
+                                                "value": "modelexpress-server.default.svc:8001",
+                                            },
+                                            {
+                                                "name": "MODEL_EXPRESS_URL",
+                                                "value": "modelexpress-server.default.svc:8001",
+                                            },
+                                            {"name": "MX_MODEL_REVISION", "value": "modelcache-ml-team-qwen-17db2"},
+                                            {"name": "MX_P2P_METADATA", "value": "1"},
+                                            {
+                                                "name": "POD_NAME",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}},
+                                            },
+                                            {
+                                                "name": "POD_UID",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}},
+                                            },
+                                            {
+                                                "name": "POD_NAMESPACE",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}},
+                                            },
+                                        ],
+                                        "securityContext": {"capabilities": {"add": ["IPC_LOCK"]}},
+                                        "ports": [{"name": "http", "containerPort": 8000}],
+                                        "readinessProbe": {
+                                            "httpGet": {"path": "/health", "port": 8000},
+                                            "initialDelaySeconds": 30,
+                                            "periodSeconds": 10,
+                                            "timeoutSeconds": 5,
+                                        },
+                                    }
+                                ],
+                                "volumes": [
+                                    {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+                                    {
+                                        "name": "model-cache",
+                                        "persistentVolumeClaim": {"claimName": "modelcache-ml-team-qwen-17db2"},
+                                    },
+                                ],
+                                "schedulerName": "kai-scheduler",
+                                "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "tolerations": [
+                                    {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                    {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                    {"key": "modelplane.ai/cpu", "operator": "Exists", "effect": "NoSchedule"},
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        "name": "worker",
+                        "labels": {
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/role": "Worker",
+                            "kai.scheduler/queue": "modelplane",
+                        },
+                        "spec": {
+                            "roleName": "worker",
+                            "replicas": 1,
+                            "minAvailable": 1,
+                            "podSpec": {
+                                "containers": [
+                                    {
+                                        "name": "engine",
+                                        "image": "example.com/engine:1",
+                                        "volumeMounts": [
+                                            {"name": "dshm", "mountPath": "/dev/shm"},
+                                            {"name": "model-cache", "mountPath": "/mnt/models"},
+                                            {"mountPath": "/scratch", "name": "scratch"},
+                                        ],
+                                        "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
+                                        "startupProbe": {"failureThreshold": 30, "tcpSocket": {"port": 8080}},
+                                        "resources": {"claims": [{"name": "devices"}]},
+                                        "env": [
+                                            {
+                                                "name": "MODELPLANE_LEADER_ADDRESS",
+                                                "value": "$(GROVE_PCSG_NAME)-$(GROVE_PCSG_INDEX)-leader-0.$(GROVE_HEADLESS_SERVICE)",
+                                            },
+                                            {"name": "HF_HUB_CACHE", "value": "/mnt/models"},
+                                            {
+                                                "name": "MX_SERVER_ADDRESS",
+                                                "value": "modelexpress-server.default.svc:8001",
+                                            },
+                                            {
+                                                "name": "MODEL_EXPRESS_URL",
+                                                "value": "modelexpress-server.default.svc:8001",
+                                            },
+                                            {"name": "MX_MODEL_REVISION", "value": "modelcache-ml-team-qwen-17db2"},
+                                            {"name": "MX_P2P_METADATA", "value": "1"},
+                                            {
+                                                "name": "POD_NAME",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}},
+                                            },
+                                            {
+                                                "name": "POD_UID",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}},
+                                            },
+                                            {
+                                                "name": "POD_NAMESPACE",
+                                                "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}},
+                                            },
+                                        ],
+                                        "securityContext": {"capabilities": {"add": ["IPC_LOCK"]}},
+                                    },
+                                    {
+                                        "image": "example.com/router:1",
+                                        "livenessProbe": {"tcpSocket": {"port": 9000}},
+                                        "name": "router",
+                                        "volumeMounts": [{"mountPath": "/dev/shm", "name": "dshm"}],
+                                    },
+                                ],
+                                "volumes": [
+                                    {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+                                    {
+                                        "name": "model-cache",
+                                        "persistentVolumeClaim": {"claimName": "modelcache-ml-team-qwen-17db2"},
+                                    },
+                                    {"emptyDir": {"sizeLimit": "1Gi"}, "name": "scratch"},
+                                ],
+                                "initContainers": [
+                                    {
+                                        "image": "example.com/stage:1",
+                                        "name": "stage",
+                                        "volumeMounts": [
+                                            {"mountPath": "/mnt/models", "name": "model-cache", "readOnly": True},
+                                            {"mountPath": "/scratch", "name": "scratch"},
+                                        ],
+                                    },
+                                    {
+                                        "image": "example.com/monitor:1",
+                                        "name": "monitor",
+                                        "readinessProbe": {"grpc": {"port": 9001}},
+                                        "restartPolicy": "Always",
+                                    },
+                                ],
+                                "schedulerName": "kai-scheduler",
+                                "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                "resourceClaims": [
+                                    {"name": "devices", "resourceClaimTemplateName": "r-main-worker-devices-99b8a"}
+                                ],
+                                "tolerations": [
+                                    {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                    {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                    {"key": "modelplane.ai/cpu", "operator": "Exists", "effect": "NoSchedule"},
+                                ],
+                            },
+                        },
+                    },
+                ],
+            ),
+            "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
+            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=1),
+        },
+    ),
+    # The workload is written inline because its helper has no initContainers,
+    # which only the template fields cases set.
+    BuildCase(
+        name="LLMDLeaderTemplateFields",
+        reason=(
+            "A Leader member's volumes, init containers, sidecar mounts and probes "
+            "merge into its LeaderWorkerSet leader template after the volumes and mounts Modelplane manages."
+        ),
+        backend=llmd.LLMDBackend(),
+        replica=_replica(
+            name="r",
+            namespace="ml-team",
+            cluster_name="cluster-a",
+            labels=None,
+            model_cache_ref=v1alpha1.ModelCacheRef(name="qwen"),
+            serving=None,
+            engines=[
+                v1alpha1.Engine(
+                    name="main",
+                    copies=1,
+                    members=[
+                        v1alpha1.Member(
+                            role="Leader",
+                            nodePoolName="frontier",
+                            deviceRequests=[
+                                v1alpha1.DeviceRequest(
+                                    name="gpu",
+                                    deviceClassName="gpu.nvidia.com",
+                                    count=1,
+                                    selectors=[
+                                        v1alpha1.Selector(
+                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                                        )
+                                    ],
+                                )
+                            ],
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[
+                                        v1alpha1.Container(
+                                            name="engine",
+                                            image="example.com/engine:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="scratch", mountPath="/scratch")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                httpGet=v1alpha1.HttpGet(path="/live", port=8080)
+                                            ),
+                                            startupProbe=v1alpha1.StartupProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=8080), failureThreshold=30
+                                            ),
+                                        ),
+                                        v1alpha1.Container(
+                                            name="router",
+                                            image="example.com/router:1",
+                                            volumeMounts=[v1alpha1.VolumeMount(name="dshm", mountPath="/dev/shm")],
+                                            livenessProbe=v1alpha1.LivenessProbe(
+                                                tcpSocket=v1alpha1.TcpSocket(port=9000)
+                                            ),
+                                        ),
+                                    ],
+                                    volumes=[v1alpha1.Volume(name="scratch", emptyDir={"sizeLimit": "1Gi"})],
+                                    initContainers=[
+                                        v1alpha1.InitContainer(
+                                            name="stage",
+                                            image="example.com/stage:1",
+                                            volumeMounts=[
+                                                v1alpha1.VolumeMount(
+                                                    name="model-cache", mountPath="/mnt/models", readOnly=True
+                                                ),
+                                                v1alpha1.VolumeMount(name="scratch", mountPath="/scratch"),
+                                            ],
+                                        ),
+                                        v1alpha1.InitContainer(
+                                            name="monitor",
+                                            image="example.com/monitor:1",
+                                            restartPolicy="Always",
+                                            readinessProbe=v1alpha1.ReadinessProbe(grpc=v1alpha1.Grpc(port=9001)),
+                                        ),
+                                    ],
+                                )
+                            ),
+                        ),
+                        v1alpha1.Member(
+                            role="Worker",
+                            nodePoolName="frontier",
+                            worker=v1alpha1.Worker(nodes=1),
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[v1alpha1.Container(name="engine", image="example.com/engine:1")]
+                                )
+                            ),
+                        ),
+                    ],
+                )
+            ],
+        ),
+        provider_config="cluster-a-pc",
+        serving_label="r",
+        stack="Standard",
+        want={
+            "workload-llmd-main": {
+                "spec": {
+                    "forProvider": {
+                        "manifest": {
+                            "apiVersion": "leaderworkerset.x-k8s.io/v1",
+                            "kind": "LeaderWorkerSet",
+                            "metadata": {"name": "r-main-bb4e3", "namespace": "mp-ml-team-51733"},
+                            "spec": {
+                                "replicas": 1,
+                                "leaderWorkerTemplate": {
+                                    "size": 2,
+                                    "leaderTemplate": {
+                                        "metadata": {
+                                            "labels": {
+                                                "modelplane.ai/engine": "main",
+                                                "modelplane.ai/role": "Leader",
+                                                "modelplane.ai/serving": "r",
+                                                "modelplane.ai/lws-role": "leader",
+                                            }
+                                        },
+                                        "spec": {
+                                            "containers": [
+                                                {
+                                                    "name": "engine",
+                                                    "image": "example.com/engine:1",
+                                                    "volumeMounts": [
+                                                        {"name": "dshm", "mountPath": "/dev/shm"},
+                                                        {"name": "model-cache", "mountPath": "/mnt/models"},
+                                                        {"mountPath": "/scratch", "name": "scratch"},
+                                                    ],
+                                                    "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
+                                                    "startupProbe": {
+                                                        "failureThreshold": 30,
+                                                        "tcpSocket": {"port": 8080},
+                                                    },
+                                                    "resources": {"claims": [{"name": "devices"}]},
+                                                    "env": [
+                                                        {
+                                                            "name": "MODELPLANE_LEADER_ADDRESS",
+                                                            "value": "$(LWS_LEADER_ADDRESS)",
+                                                        },
+                                                        {"name": "MODELPLANE_RANK", "value": "$(LWS_WORKER_INDEX)"},
+                                                        {"name": "HF_HUB_CACHE", "value": "/mnt/models"},
+                                                    ],
+                                                    "ports": [{"name": "http", "containerPort": 8000}],
+                                                    "readinessProbe": {
+                                                        "httpGet": {"path": "/health", "port": 8000},
+                                                        "initialDelaySeconds": 30,
+                                                        "periodSeconds": 10,
+                                                        "timeoutSeconds": 5,
+                                                    },
+                                                },
+                                                {
+                                                    "image": "example.com/router:1",
+                                                    "livenessProbe": {"tcpSocket": {"port": 9000}},
+                                                    "name": "router",
+                                                    "volumeMounts": [{"mountPath": "/dev/shm", "name": "dshm"}],
+                                                },
+                                            ],
+                                            "volumes": [
+                                                {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+                                                {
+                                                    "name": "model-cache",
+                                                    "persistentVolumeClaim": {
+                                                        "claimName": "modelcache-ml-team-qwen-17db2"
+                                                    },
+                                                },
+                                                {"emptyDir": {"sizeLimit": "1Gi"}, "name": "scratch"},
+                                            ],
+                                            "initContainers": [
+                                                {
+                                                    "image": "example.com/stage:1",
+                                                    "name": "stage",
+                                                    "volumeMounts": [
+                                                        {
+                                                            "mountPath": "/mnt/models",
+                                                            "name": "model-cache",
+                                                            "readOnly": True,
+                                                        },
+                                                        {"mountPath": "/scratch", "name": "scratch"},
+                                                    ],
+                                                },
+                                                {
+                                                    "image": "example.com/monitor:1",
+                                                    "name": "monitor",
+                                                    "readinessProbe": {"grpc": {"port": 9001}},
+                                                    "restartPolicy": "Always",
+                                                },
+                                            ],
+                                            "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                            "resourceClaims": [
+                                                {
+                                                    "name": "devices",
+                                                    "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                                }
+                                            ],
+                                            "tolerations": [
+                                                {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                                {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                                {
+                                                    "key": "modelplane.ai/cpu",
+                                                    "operator": "Exists",
+                                                    "effect": "NoSchedule",
+                                                },
+                                            ],
+                                        },
+                                    },
+                                    "workerTemplate": {
+                                        "spec": {
+                                            "containers": [
+                                                {
+                                                    "name": "engine",
+                                                    "image": "example.com/engine:1",
+                                                    "volumeMounts": [
+                                                        {"name": "dshm", "mountPath": "/dev/shm"},
+                                                        {"name": "model-cache", "mountPath": "/mnt/models"},
+                                                    ],
+                                                    "env": [
+                                                        {
+                                                            "name": "MODELPLANE_LEADER_ADDRESS",
+                                                            "value": "$(LWS_LEADER_ADDRESS)",
+                                                        },
+                                                        {"name": "MODELPLANE_RANK", "value": "$(LWS_WORKER_INDEX)"},
+                                                        {"name": "HF_HUB_CACHE", "value": "/mnt/models"},
+                                                    ],
+                                                }
+                                            ],
+                                            "volumes": [
+                                                {"name": "dshm", "emptyDir": {"medium": "Memory"}},
+                                                {
+                                                    "name": "model-cache",
+                                                    "persistentVolumeClaim": {
+                                                        "claimName": "modelcache-ml-team-qwen-17db2"
+                                                    },
+                                                },
+                                            ],
+                                            "nodeSelector": {"modelplane.ai/pool": "frontier"},
+                                            "tolerations": [
+                                                {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                                {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                                                {
+                                                    "key": "modelplane.ai/cpu",
+                                                    "operator": "Exists",
+                                                    "effect": "NoSchedule",
+                                                },
+                                            ],
+                                        },
+                                        "metadata": {
+                                            "labels": {"modelplane.ai/engine": "main", "modelplane.ai/role": "Worker"}
+                                        },
+                                    },
+                                },
+                            },
+                        }
+                    },
+                    "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
+                    "readiness": {
+                        "celQuery": 'has(object.status) && has(object.status.conditions) && object.status.conditions.exists(c, c.type == "Available" && c.status == "True") && has(object.status.readyReplicas) && object.status.readyReplicas >= object.spec.replicas',
+                        "policy": "DeriveFromCelQuery",
+                    },
+                    "watch": True,
+                }
+            },
+            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=1),
+        },
+    ),
 ]
 
 
@@ -6165,174 +6911,6 @@ def test_build(case: BuildCase) -> None:
     for engine in case.replica.spec.engines:
         got.update(case.backend.build(case.replica, engine, case.provider_config, case.serving_label, case.stack))
     assert _sorted(objects=_to_dicts(objects=got)) == _sorted(objects=case.want), case.reason
-
-
-@dataclasses.dataclass
-class TemplateFieldsCase:
-    """A backend and the path to the pod spec for the member under test."""
-
-    name: str
-    reason: str
-    backend: base.Backend
-    stack: str
-    role: str
-    pod_path: tuple[str | int, ...]
-    want: dict
-
-
-def _expected_template_fields() -> dict:
-    return {
-        "volumes": [
-            {"name": "dshm", "emptyDir": {"medium": "Memory"}},
-            {"name": "model-cache", "persistentVolumeClaim": {"claimName": "modelcache-ml-team-qwen-17db2"}},
-            {"name": "scratch", "emptyDir": {"sizeLimit": "1Gi"}},
-        ],
-        "initContainers": [
-            {
-                "name": "stage",
-                "image": "example.com/stage:1",
-                "volumeMounts": [
-                    {"name": "model-cache", "mountPath": "/mnt/models", "readOnly": True},
-                    {"name": "scratch", "mountPath": "/scratch"},
-                ],
-            },
-            {
-                "name": "monitor",
-                "image": "example.com/monitor:1",
-                "restartPolicy": "Always",
-                "readinessProbe": {"grpc": {"port": 9001}},
-            },
-        ],
-        "sidecar": {
-            "name": "router",
-            "image": "example.com/router:1",
-            "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}],
-            "livenessProbe": {"tcpSocket": {"port": 9000}},
-        },
-        "volumeMounts": [
-            {"name": "dshm", "mountPath": "/dev/shm"},
-            {"name": "model-cache", "mountPath": "/mnt/models"},
-            {"name": "scratch", "mountPath": "/scratch"},
-        ],
-        "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
-        "startupProbe": {"tcpSocket": {"port": 8080}, "failureThreshold": 30},
-    }
-
-
-TEMPLATE_FIELDS_CASES = [
-    TemplateFieldsCase(
-        name="NativeStandalone",
-        reason="A native Deployment renders the Standalone member's template fields.",
-        backend=native.NativeBackend(),
-        stack="Standard",
-        role="Standalone",
-        pod_path=("template", "spec"),
-        want=_expected_template_fields(),
-    ),
-    TemplateFieldsCase(
-        name="GroveWorker",
-        reason="A Grove PodCliqueSet renders the Worker member's template fields.",
-        backend=grove.GroveBackend(),
-        stack="Dynamo",
-        role="Worker",
-        pod_path=("template", "cliques", 1, "spec", "podSpec"),
-        want=_expected_template_fields(),
-    ),
-    TemplateFieldsCase(
-        name="LLMDLeader",
-        reason="An llm-d LeaderWorkerSet renders the Leader member's template fields.",
-        backend=llmd.LLMDBackend(),
-        stack="Standard",
-        role="Leader",
-        pod_path=("leaderWorkerTemplate", "leaderTemplate", "spec"),
-        want=_expected_template_fields(),
-    ),
-]
-
-
-@pytest.mark.parametrize("case", TEMPLATE_FIELDS_CASES, ids=lambda case: case.name)
-def test_template_fields(case: TemplateFieldsCase) -> None:
-    """Check the merged storage, init containers and probes in each workload shape."""
-    member = {
-        "role": case.role,
-        "nodePoolName": "frontier",
-        "deviceRequests": [{"name": "gpu", "deviceClassName": "gpu.nvidia.com"}],
-        **({"worker": {"nodes": 1}} if case.role == "Worker" else {}),
-        "template": {
-            "spec": {
-                "containers": [
-                    {
-                        "name": "engine",
-                        "image": "example.com/engine:1",
-                        "volumeMounts": [{"name": "scratch", "mountPath": "/scratch"}],
-                        "livenessProbe": {"httpGet": {"path": "/live", "port": 8080}},
-                        "startupProbe": {"tcpSocket": {"port": 8080}, "failureThreshold": 30},
-                    },
-                    {
-                        "name": "router",
-                        "image": "example.com/router:1",
-                        "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}],
-                        "livenessProbe": {"tcpSocket": {"port": 9000}},
-                    },
-                ],
-                "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "1Gi"}}],
-                "initContainers": [
-                    {
-                        "name": "stage",
-                        "image": "example.com/stage:1",
-                        "volumeMounts": [
-                            {"name": "model-cache", "mountPath": "/mnt/models", "readOnly": True},
-                            {"name": "scratch", "mountPath": "/scratch"},
-                        ],
-                    },
-                    {
-                        "name": "monitor",
-                        "image": "example.com/monitor:1",
-                        "restartPolicy": "Always",
-                        "readinessProbe": {"grpc": {"port": 9001}},
-                    },
-                ],
-            },
-        },
-    }
-    members = [member]
-    if case.role != "Standalone":
-        # Supply the other gang member without any template storage fields.
-        other = {
-            "role": "Leader" if case.role == "Worker" else "Worker",
-            "nodePoolName": "frontier",
-            "template": {"spec": {"containers": [{"name": "engine", "image": "example.com/engine:1"}]}},
-            **({"worker": {"nodes": 1}} if case.role == "Leader" else {}),
-        }
-        members.append(other)
-    replica = v1alpha1.ModelReplica.model_validate(
-        {
-            "metadata": {"name": "r", "namespace": "ml-team"},
-            "spec": {
-                "clusterName": "cluster-a",
-                "modelCacheRef": {"name": "qwen"},
-                "engines": [{"name": "main", "members": members}],
-            },
-        }
-    )
-    engine = replica.spec.engines[0]
-    objects = case.backend.build(replica, engine, "cluster-a-pc", "r", case.stack)
-    workload = next(obj for key, obj in _to_dicts(objects=objects).items() if key.startswith("workload-"))
-    pod = workload["spec"]["forProvider"]["manifest"]["spec"]
-    for key in case.pod_path:
-        pod = pod[key]
-    container = pod["containers"][0]
-    # test_build covers whole workloads. Compare the template fields here across
-    # the three workload shapes, including the managed entries and merge order.
-    got = {
-        "volumes": pod.get("volumes"),
-        "initContainers": pod.get("initContainers"),
-        "sidecar": pod["containers"][1],
-        "volumeMounts": container.get("volumeMounts"),
-        "livenessProbe": container.get("livenessProbe"),
-        "startupProbe": container.get("startupProbe"),
-    }
-    assert got == case.want, case.reason
 
 
 def _cpu_member(*, cpu_request: str | None, count: int) -> v1alpha1.Member:

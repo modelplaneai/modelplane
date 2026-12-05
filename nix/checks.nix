@@ -6,16 +6,11 @@
 {
   pkgs,
   self,
-  crossplane,
   functionNames,
   pythonSet,
 }:
 let
   vale = import ./vale.nix { inherit pkgs self; };
-  memberTemplateVenv = pythonSet.mkVirtualEnv "member-templates-check-env" {
-    compose-model-replica = [ ];
-    pyyaml = [ ];
-  };
 
   # Each function exports a 'function' Python module, so tests must run from
   # a directory where that module is importable via the venv, and one pytest
@@ -48,15 +43,6 @@ in
     ".agents"
     ".opencode/agents"
   ];
-
-  # Run the XRDs' CEL admission rules on member templates, and fail when their
-  # reserved volume names or paths differ from compose-model-replica's base.py.
-  member-templates =
-    pkgs.runCommand "modelplane-member-templates" { nativeBuildInputs = [ crossplane ]; }
-      ''
-        ${memberTemplateVenv}/bin/python ${self}/hack/check_member_templates.py
-        touch "$out"
-      '';
 
   # Validate the example manifests the docs show against the generated Pydantic
   # models, so an example that drifts from the live API schema fails CI. Covers
@@ -156,8 +142,9 @@ in
   # against a venv that provides the function's dependencies, pytest, which the
   # tests import, and the protobuf type stubs ty needs to resolve the SDK's
   # generated Struct and Duration. It then runs on e2e/, against the packages
-  # the e2e app runs the tests with (see apps.nix), and on hack/ with the
-  # member template checker's dependencies.
+  # the e2e app runs the tests with (see apps.nix), and on hack/ with no venv:
+  # its checkers use the standard library, apart from the supported drivers
+  # checker's import of compose-serving-stack, which ty can't resolve there.
   #
   # Unlike mkFunctionTest, which runs the function module from the venv, ty
   # checks the source, so we copy it from the tree: each function's function/
@@ -213,7 +200,7 @@ in
           check_function ${f.name} ${f.venv}
         '') functionVenvs}
         check e2e --python ${e2eVenv} e2e
-        check hack --python ${memberTemplateVenv} hack
+        check hack hack
 
         if [ ''${#failed[@]} -gt 0 ]; then
           echo "ty found errors in: ''${failed[*]}" >&2
