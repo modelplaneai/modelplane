@@ -914,7 +914,9 @@ class Composer:
                 # min/max are ours to enforce; desiredSize is seeded via
                 # initProvider below so the autoscaler can move it freely.
                 scalingConfig=ngv1beta1.ScalingConfig(
-                    minSize=pool.minNodeCount,
+                    # Unset defaults to nodeCount, or 1 if nodeCount is 0, as
+                    # CoreWeaveCluster does.
+                    minSize=pool.minNodeCount if pool.minNodeCount is not None else (pool.nodeCount or 1),
                     maxSize=pool.maxNodeCount,
                 ),
                 labels={_LABEL_POOL: pool.name},
@@ -981,7 +983,7 @@ class Composer:
                         ),
                         managementPolicies=_NODE_GROUP_MANAGEMENT,
                         initProvider=ngv1beta1.InitProvider(
-                            scalingConfig=ngv1beta1.ScalingConfig(desiredSize=pool.nodeCount),
+                            scalingConfig=ngv1beta1.ScalingConfig(desiredSize=pool.nodeCount or 1),
                         ),
                         forProvider=fp,
                     ),
