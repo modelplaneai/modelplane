@@ -387,7 +387,7 @@ kind: MetricMapping
 metadata:
   name: vllm-kv-offload
 spec:
-  metrics:
+  transform:
   - from: vllm:kv_offload_store_bytes_total
     to: modelplane_kv_offload_store_bytes_total
   - from: vllm:kv_offload_load_bytes_total
@@ -399,31 +399,11 @@ spec:
 ```
 
 With `--enable-priority-scheduling`, SGLang publishes its running and waiting counts
-once in total and once per priority. The built-in mapping keeps only the total. With
-`--enable-metrics-for-all-schedulers`, it publishes them once per tensor-parallel rank,
-and a sum over `modelplane_requests_running` or `modelplane_requests_waiting` counts each
-request once per rank. To keep one rank's series, give a mapping of
-`sglang:num_running_reqs` and `sglang:num_queue_reqs` a `match` on `tp_rank`:
-
-```yaml
-  - from: sglang:num_running_reqs
-    to: modelplane_requests_running
-    match:
-    - label: tp_rank
-      value: "0"
-  - from: sglang:num_queue_reqs
-    to: modelplane_requests_waiting
-    match:
-    - label: tp_rank
-      value: "0"
-```
-
-The built-in mapping has already renamed these metrics, so this mapping's rename does
-nothing, but its `match` still applies: matching runs before any rename, on the name
-SGLang emitted, wherever the metric appears.
-
-With DP attention, each group's first rank publishes its own count, so keeping
-`tp_rank: "0"` drops every other group's.
+once in total and once per priority. The built-in mapping selects only the total. With
+`--enable-metrics-for-all-schedulers`, it also publishes them once per tensor-parallel
+rank, and a sum over `modelplane_requests_running` or `modelplane_requests_waiting`
+counts each request more than once. Keeping one series per rank is tracked in
+[#549](https://github.com/modelplaneai/modelplane/issues/549).
 
 Because the gateway, not the engine, measures the `modelplane_frontend_*` series, they
 work without configuration for an engine Modelplane has never seen.
@@ -436,7 +416,7 @@ kind: MetricMapping
 metadata:
   name: my-engine
 spec:
-  metrics:
+  transform:
   - from: my_engine_queued_requests
     to: modelplane_requests_waiting
   - from: my_engine_kv_transfer_ms
@@ -464,6 +444,18 @@ so `to` must end in `_total`.
 Rename only where the measurements agree. If two engines' histograms share a name and
 their buckets disagree, a quantile over them is wrong rather than approximate.
 
+When an engine publishes the same count more than once, such as a total beside a
+breakdown of it, `select` keeps only the series to count. Selection runs before any
+rename, so a `select` entry's `from` is always the name the engine emits. A `transform`
+entry's `from` is the name at that point, which can be a built-in's `modelplane_` name.
+`In` keeps series whose label value is one of `values`, and `DoesNotExist` keeps series
+without the label. An empty label counts as absent, as it does in Prometheus.
+
+A selection applies to the metric wherever it appears. When several mappings select the
+same metric, a series is kept only if every one of them keeps it, so one metric can't
+feed two names with different selections. The collector doesn't keep `le`, `quantile`,
+`job` or `instance` as series labels, so a `select` can't name them.
+
 ### Examples
 
 ```yaml
@@ -472,8 +464,18 @@ kind: MetricMapping
 metadata:
   name: my-engine
 spec:
-  metrics:
+  # Only the total, which the engine publishes without a priority label
+  # beside a series per priority.
+  select:
+  - from: my_engine_running_requests
+    labels:
+    - name: priority
+      operator: DoesNotExist
+
+  transform:
   # A plain rename.
+  - from: my_engine_running_requests
+    to: modelplane_requests_running
   - from: my_engine_queued_requests
     to: modelplane_requests_waiting
 
@@ -599,7 +601,7 @@ kind: MetricMapping
 metadata:
   name: dcgm-interconnect
 spec:
-  metrics:
+  transform:
   - from: DCGM_FI_PROF_PCIE_TX_BYTES
     to: modelplane_gpu_pcie_transmit_bytes_per_second
   - from: DCGM_FI_PROF_PCIE_RX_BYTES
