@@ -53,6 +53,10 @@ _GATEWAY = {
     "gen_ai_server_time_per_output_token_seconds": "modelplane_frontend_tpot_seconds",
 }
 
+# The gateway's histograms, whose per-replica series the collector sums (see
+# collector._GATEWAY_BACKEND).
+GATEWAY_HISTOGRAMS = tuple(_GATEWAY)
+
 # Which model each request was for, under the names design/telemetry.md gives
 # them. The route matches on <namespace>/<service>, the name the caller sent.
 # A deployment's endpoint overrides it with <namespace>/<deployment>, and an

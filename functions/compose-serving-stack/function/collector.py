@@ -31,6 +31,8 @@ import yaml
 from models.ai.modelplane.metricmapping import v1alpha1 as mmv1alpha1
 from models.ai.modelplane.telemetrydestination import v1alpha1 as tdv1alpha1
 
+from function.stacks import metrics
+
 NAMESPACE = "modelplane-system"
 NAME = "modelplane-collector"
 _CREDENTIALS_DIR = "/etc/modelplane/telemetry"
@@ -526,6 +528,45 @@ def _label_statements(source: str, labels: list[Any]) -> list[str]:
     return out
 
 
+# The gateway labels each GenAI series with gen_ai_backend, the
+# AIServiceBackend that served it, and a deployment has one per replica. This
+# deletes the label and sums the replicas' histograms, buckets and counts
+# alike, so a frontend series is one per deployment and cluster. Relabeling
+# at scrape can't do this: it would merge the series without summing them.
+# aggregate_on_attributes with no list keeps every other attribute.
+#
+# A backend's series that drops out of a scrape, as when a restarted ext-proc
+# publishes only the backends with traffic since the restart, gets a stale marker: a point
+# flagged as having no recorded value. aggregate_on_attributes groups on flags,
+# so the marker would be exported beside the sum with the same attributes. The
+# transform processor can't drop a point, so filter/gateway-stale drops these
+# first. When every backend goes, the summed series then goes stale on the
+# metrics store's lookback rather than at once.
+_GATEWAY_STALE = {
+    "metric_conditions": [
+        f'metric.name == "{name}" and datapoint.flags == FLAG_NO_RECORDED_VALUE' for name in metrics.GATEWAY_HISTOGRAMS
+    ]
+}
+
+_GATEWAY_BACKEND = {
+    "metric_statements": [
+        {
+            "context": "datapoint",
+            "statements": [
+                f'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "{name}"'
+                for name in metrics.GATEWAY_HISTOGRAMS
+            ],
+        },
+        {
+            "context": "metric",
+            "statements": [
+                f'aggregate_on_attributes("sum") where metric.name == "{name}"' for name in metrics.GATEWAY_HISTOGRAMS
+            ],
+        },
+    ]
+}
+
+
 def _transform(mappings: list[mmv1alpha1.MetricMapping]) -> dict[str, Any]:
     """Parts extracted, then units converted, then labels, then every rename.
 
@@ -666,6 +707,8 @@ def config(
                 {"context": "resource", "statements": [f"keep_keys(resource.attributes, [{_IDENTITY_OTTL}])"]}
             ]
         },
+        "filter/gateway-stale": _GATEWAY_STALE,
+        "transform/gateway-backend": _GATEWAY_BACKEND,
         "transform/modelplane": _transform(mappings),
         # Discovery writes the identity onto each datapoint; this lifts it onto
         # the resource, which is where an exporter that flattens a series into
@@ -687,6 +730,8 @@ def config(
         "memory_limiter",
         "resource/cluster",
         "transform/identity",
+        "filter/gateway-stale",
+        "transform/gateway-backend",
         "transform/modelplane",
         "groupbyattrs/identity",
         "filter/modelplane",

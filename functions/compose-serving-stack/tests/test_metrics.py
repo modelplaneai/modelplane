@@ -73,17 +73,31 @@ class PublishedCase:
 
 PUBLISHED_CASES = [
     PublishedCase(
-        name="Gateway",
+        name="GatewayV110",
         reason="Envoy AI Gateway v1.1.0 publishes every name the gateway mapping reads.",
         mapping="modelplane-gateway",
         file="gateway-v1.1.0.json",
         want=[],
     ),
     PublishedCase(
-        name="GatewayProxy",
+        name="GatewayProxyV1384",
         reason="Envoy v1.38.4, the proxy Envoy Gateway v1.8.4 runs, publishes every name the gateway proxy mapping reads.",
         mapping="modelplane-gateway-proxy",
         file="envoy-v1.38.4.json",
+        want=[],
+    ),
+    PublishedCase(
+        name="GatewayV130",
+        reason="Agent Router v1.3.0, which the serving stack pins, publishes every name the gateway mapping reads.",
+        mapping="modelplane-gateway",
+        file="gateway-v1.3.0.json",
+        want=[],
+    ),
+    PublishedCase(
+        name="GatewayProxyV1402",
+        reason="Envoy v1.40.2, the proxy Envoy Gateway v1.10.0 runs, publishes every name the gateway proxy mapping reads.",
+        mapping="modelplane-gateway-proxy",
+        file="envoy-v1.40.2.json",
         want=[],
     ),
     # The vLLM versions the recipes pin.
