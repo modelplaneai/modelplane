@@ -47,8 +47,9 @@ _AI_GATEWAY_NAMESPACE = "envoy-ai-gateway-system"
 _AI_GATEWAY_REPO = "oci://docker.io/envoyproxy"
 # AIGatewayRoute's streamIdleTimeout, which resets a backend that hangs
 # before the first token so the request can be retried elsewhere, arrived in
-# Envoy AI Gateway v1.1.0.
-_AI_GATEWAY_VERSION = "v1.1.0"
+# Envoy AI Gateway v1.1.0. Agent Router (Envoy AI Gateway's new name) v1.3.0
+# adds the OpenAI Decisions API, /v1/decisions.
+_AI_GATEWAY_VERSION = "v1.3.0"
 
 # The header an InferenceGateway stamps the authenticated caller's identity
 # onto, mapped into AI Gateway request metadata (see the ai-gateway
@@ -101,10 +102,11 @@ COMPONENTS: list[Component] = [
         namespace="envoy-gateway-system",
         chart="gateway-helm",
         repository="oci://docker.io/envoyproxy",
-        # Envoy AI Gateway v1.1.x is tested against Envoy Gateway v1.8.x
-        # with Gateway API v1.5.x, so v1.9.x is out of range until the AI
-        # Gateway release that pairs with it.
-        version="v1.8.4",
+        # Agent Router v1.3.0 is tested against Envoy Gateway v1.10.0 with
+        # Gateway API v1.6.1 (its release notes' dependency table). The chart
+        # carries the Envoy Gateway and Gateway API v1.6.1 CRDs in crds/,
+        # which Helm installs with a new release but never upgrades.
+        version="v1.10.0",
         # cert-manager lives in every cloud half - generated or
         # hand-written - so this edge crosses the halves and resolves
         # against the joined list. Envoy Gateway needs it for its
@@ -175,13 +177,11 @@ COMPONENTS: list[Component] = [
         # header would lose the caller from the third-party records that
         # attribute provider spend.
         #
-        # Any non-empty mapping, the controller's default of
-        # "agent-session-id:session.id" included, makes the PostTranslateModify
-        # hook walk every listener for an HTTP connection manager and error on
-        # the first filter chain without one, taking a co-located TCP/UDPRoute
-        # Gateway's whole xDS update down with it (envoyproxy/ai-gateway#2600,
-        # fix in flight as #2601). That failure is visible, where a lost caller
-        # isn't.
+        # Before v1.2.0, any non-empty mapping made the PostTranslateModify
+        # hook fail on a filter chain without an HTTP connection manager,
+        # taking down the xDS update of a Gateway with a co-located
+        # TCP/UDPRoute (envoyproxy/ai-gateway#2600). v1.2.0 skips those
+        # chains (envoyproxy/ai-gateway#2601).
         values={"controller": {"logRequestHeaderAttributes": f"{_CALLER_HEADER}:caller"}},
     ),
     # Gateway API Inference Extension CRDs, providing the InferencePool

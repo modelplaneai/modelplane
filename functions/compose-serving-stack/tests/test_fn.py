@@ -461,7 +461,7 @@ def _ai_gateway_crds(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "chart": {
                             "name": "ai-gateway-crds-helm",
                             "repository": "oci://docker.io/envoyproxy",
-                            "version": "v1.1.0",
+                            "version": "v1.3.0",
                         },
                         "namespace": "envoy-ai-gateway-system",
                         "wait": True,
@@ -2648,7 +2648,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.8.4",
+                                            "version": "v1.10.0",
                                         },
                                         "namespace": "envoy-gateway-system",
                                         "values": {
@@ -2709,7 +2709,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "ai-gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.1.0",
+                                            "version": "v1.3.0",
                                         },
                                         "namespace": "envoy-ai-gateway-system",
                                         "values": {
@@ -4028,7 +4028,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.8.4",
+                                            "version": "v1.10.0",
                                         },
                                         "namespace": "envoy-gateway-system",
                                         "values": {
