@@ -250,9 +250,12 @@ class Composer:
         assert self.ic
         stack = self.ic.spec.stack or "Standard"
         workloads = set(base.workload_keys(self.xr, stack)) | {base.scaling_group_key(e) for e in engines}
-        # The endpoint picker, the routing in front of it, and the engines'
-        # claim templates.
-        others_ready = all(ready(k) for k in keys - workloads)
+        # The endpoint picker and the routing in front of it. The engines'
+        # claim templates are left out: a changed claim composes a new
+        # template under a new key, and a serving replica keeps serving while
+        # it's created. A missing template only stops new pods scheduling,
+        # which ready_copies already counts.
+        others_ready = all(ready(k) for k in keys - workloads if not base.is_claim_key(k))
 
         copies = {e.name: int(e.copies or 1) for e in engines}
         ready_copies = {
