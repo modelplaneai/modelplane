@@ -694,7 +694,7 @@ class Composer:
         proxy = self.xr.spec.proxy
         drain = proxy.drainTimeout if proxy else None
         grace = _seconds(drain) + _GRACE_MARGIN if drain else None
-        patch = copy.deepcopy(_NDOTS_PATCH)
+        patch: dict = copy.deepcopy(_NDOTS_PATCH)
         if grace is not None:
             patch["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = grace
         deployment: dict = {

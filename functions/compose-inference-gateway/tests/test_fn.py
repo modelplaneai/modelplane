@@ -251,17 +251,10 @@ def _envoy_proxy(
     envoy_service: dict = {"name": "inference-gateway"}
     if lb_config is not None:
         envoy_service["annotations"] = {"service.beta.kubernetes.io/upcloud-load-balancer-config": lb_config}
-    patch: dict = {
-        "spec": {
-            "template": {
-                "spec": {
-                    "dnsConfig": {"options": [{"name": "ndots", "value": "1"}]},
-                }
-            }
-        }
-    }
+    pod_spec: dict = {"dnsConfig": {"options": [{"name": "ndots", "value": "1"}]}}
     if grace_period is not None:
-        patch["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = grace_period
+        pod_spec["terminationGracePeriodSeconds"] = grace_period
+    patch = {"spec": {"template": {"spec": pod_spec}}}
     deployment: dict = {
         "name": "envoy-modelplane-system-inference-gateway",
         "replicas": 2,
