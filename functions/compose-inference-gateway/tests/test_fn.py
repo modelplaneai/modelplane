@@ -45,7 +45,7 @@ def _xr(
     tls: bool,
     caller_secret_labels: dict[str, str] | None,
     auth_header: str | None,
-    proxy: v1alpha1.Proxy | None = None,
+    proxy: v1alpha1.Proxy | None,
 ) -> fnv1.Resource:
     """The XR on gw-eu, with TLS from eu-tls-0 if tls, API-key auth by Secrets matching caller_secret_labels unless None, the caller key read from auth_header when set, and proxy shutdown/rollout settings unless None."""
     tls_spec = v1alpha1.Tls(certificateRefs=[v1alpha1.CertificateRef(name="eu-tls-0")]) if tls else None
@@ -238,7 +238,7 @@ def _observed_envoy_deployment(*, ready: bool) -> fnv1.Resource:
 
 
 def _envoy_proxy(
-    *, lb_config: str | None, drain_timeout: str = "300s", grace_period: int | None = None, strategy: dict | None = None
+    *, lb_config: str | None, drain_timeout: str, grace_period: int | None, strategy: dict | None
 ) -> fnv1.Resource:
     """The composed EnvoyProxy, configuring the gateway's proxy pods and its usage-record access log.
 
@@ -1084,7 +1084,9 @@ COMPOSE_CASES = [
         name="RequirementsUnresolved",
         reason="Before its cluster and the other gateways resolve, a gateway composes nothing and waits for them.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
@@ -1116,7 +1118,9 @@ COMPOSE_CASES = [
         name="ClusterNotFound",
         reason="A gateway whose named InferenceCluster doesn't exist composes nothing and says so.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -1150,7 +1154,9 @@ COMPOSE_CASES = [
             "or a creation timestamp, composes nothing and reports the cluster taken."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
                 "gateways": fnv1.Resources(
@@ -1192,7 +1198,9 @@ COMPOSE_CASES = [
             "though aaa sorts first, so the incumbent keeps its cluster."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="aaa", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="aaa", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
                 "gateways": fnv1.Resources(
@@ -1232,7 +1240,9 @@ COMPOSE_CASES = [
         name="NoProviderConfigRef",
         reason="A gateway whose cluster hasn't published a providerConfigRef yet composes nothing and waits for it.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=False, source="Existing")]),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -1272,7 +1282,9 @@ COMPOSE_CASES = [
             "redirect, and reports nothing in status until the Gateway has an address."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -1283,7 +1295,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1401,7 +1413,9 @@ COMPOSE_CASES = [
             "config annotation with a TCP frontend for its one HTTP listener port."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="UpCloud")]),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -1414,6 +1428,9 @@ COMPOSE_CASES = [
                 resources={
                     "envoy-proxy": _envoy_proxy(
                         lb_config='{"frontends": [{"name": "http-80", "mode": "tcp"}]}',
+                        drain_timeout="300s",
+                        grace_period=None,
+                        strategy=None,
                     ),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
@@ -1462,7 +1479,9 @@ COMPOSE_CASES = [
             "named TCP frontend per listener port, 80 and 443."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=True, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=True, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="UpCloud")]),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -1478,6 +1497,9 @@ COMPOSE_CASES = [
                         lb_config=(
                             '{"frontends": [{"name": "http-80", "mode": "tcp"}, {"name": "https-443", "mode": "tcp"}]}'
                         ),
+                        drain_timeout="300s",
+                        grace_period=None,
+                        strategy=None,
                     ),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=True, ready=fnv1.READY_UNSPECIFIED),
@@ -1524,7 +1546,7 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={"gateway": _observed_gateway(address="34.56.129.3", ready=False)},
             ),
             required_resources={
@@ -1546,7 +1568,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_FALSE,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1590,7 +1612,7 @@ COMPOSE_CASES = [
         reason="A Gateway with an IPv6 address has it bracketed in the URLs the gateway publishes.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={"gateway": _observed_gateway(address="2001:db8::1", ready=False)},
             ),
             required_resources={
@@ -1612,7 +1634,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_FALSE,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1662,6 +1684,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels=None,
                     auth_header=None,
+                    proxy=None,
                 )
             ),
             required_resources={
@@ -1680,7 +1703,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1729,7 +1752,7 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={
                     "gateway": _observed_gateway(address="gw.example.org", ready=True),
                     "ai-gateway-anchor": _observed_ai_gateway_anchor(ready=True),
@@ -1773,7 +1796,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_UNSPECIFIED,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1807,7 +1830,7 @@ COMPOSE_CASES = [
         reason="A programmed gateway that hasn't observed trust-manager's ConfigMap publishes no client CA.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={
                     "gateway": _observed_gateway(address="gw.example.org", ready=True),
                     "ai-gateway-anchor": _observed_ai_gateway_anchor(ready=True),
@@ -1833,7 +1856,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_UNSPECIFIED,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1865,7 +1888,7 @@ COMPOSE_CASES = [
         reason="A programmed gateway reports WaitingForAIGatewayRoute until AI Gateway accepts its anchor route.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={
                     "gateway": _observed_gateway(address="gw.example.org", ready=True),
                     "ai-gateway-anchor": _observed_ai_gateway_anchor(ready=False),
@@ -1891,7 +1914,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_FALSE,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -1937,7 +1960,7 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None),
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None),
                 resources={
                     "gateway": _observed_gateway(address="gw.example.org", ready=True),
                     "ai-gateway-anchor": _observed_ai_gateway_anchor(ready=True),
@@ -1963,7 +1986,7 @@ COMPOSE_CASES = [
                     ready=fnv1.READY_FALSE,
                 ),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2014,7 +2037,9 @@ COMPOSE_CASES = [
             "while this gateway's own cluster, publishing neither, gets none."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=False, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
                 "clusters": fnv1.Resources(
@@ -2098,7 +2123,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2360,7 +2385,9 @@ COMPOSE_CASES = [
             "the Secret missing."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_xr(name="eu", tls=True, caller_secret_labels=None, auth_header=None)),
+            observed=fnv1.State(
+                composite=_xr(name="eu", tls=True, caller_secret_labels=None, auth_header=None, proxy=None)
+            ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
                 "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
@@ -2372,7 +2399,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=True, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2425,7 +2452,11 @@ COMPOSE_CASES = [
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_xr(
-                    name="eu", tls=True, caller_secret_labels={"modelplane.ai/inference-keys": "true"}, auth_header=None
+                    name="eu",
+                    tls=True,
+                    caller_secret_labels={"modelplane.ai/inference-keys": "true"},
+                    auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -2489,7 +2520,7 @@ COMPOSE_CASES = [
                             }
                         )
                     ),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=True, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2592,6 +2623,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header="x-modelplane-key",
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -2623,7 +2655,7 @@ COMPOSE_CASES = [
                 ),
                 resources={
                     "caller-secret-ml-team-keys": _caller_secret(name="callers-ml-team-keys", data={"a": "c2stMQ=="}),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2680,6 +2712,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -2709,7 +2742,7 @@ COMPOSE_CASES = [
                 ),
                 resources={
                     "caller-secret-ml-team-keys": _caller_secret(name="callers-ml-team-keys", data={"a": "c2stMQ=="}),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2774,6 +2807,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -2809,7 +2843,7 @@ COMPOSE_CASES = [
                 resources={
                     "caller-secret-team-a-keys": _caller_secret(name="callers-team-a-keys", data={"a": "c2stMQ=="}),
                     "caller-secret-team-b-keys": _caller_secret(name="callers-team-b-keys", data={"b": "c2stMQ=="}),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2871,6 +2905,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -2903,7 +2938,7 @@ COMPOSE_CASES = [
                     "caller-secret-team-a-keys": _caller_secret(
                         name="callers-team-a-keys", data={"a": "c2stMQ==", "z": "c2stMQ=="}
                     ),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -2970,6 +3005,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -3006,7 +3042,7 @@ COMPOSE_CASES = [
                     "caller-secret-team-b-keys": _caller_secret(
                         name="callers-team-b-keys", data={"x": "c2stMg==", "y": "c2stMQ=="}
                     ),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -3070,6 +3106,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 ),
                 resources={
                     "gateway": _observed_gateway(address="34.56.129.3", ready=True),
@@ -3107,7 +3144,7 @@ COMPOSE_CASES = [
                     "caller-secret-team-b-keys": _caller_secret(
                         name="callers-team-b-keys", data={"a": "c2stMQ==", "b": "c2stMg=="}
                     ),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_TRUE),
                     "gateway": _gateway(https=False, ready=fnv1.READY_TRUE),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -3159,6 +3196,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 )
             ),
             required_resources={
@@ -3179,7 +3217,7 @@ COMPOSE_CASES = [
                 resources={
                     "caller-secret-team-a-keys": _caller_secret(name="callers-team-a-keys", data={"a": "c2stMQ=="}),
                     "caller-secret-team-b-keys": _caller_secret(name="callers-team-b-keys", data={"b": "c2stMg=="}),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -3247,6 +3285,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 )
             ),
             required_resources={
@@ -3260,7 +3299,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -3361,6 +3400,7 @@ COMPOSE_CASES = [
                     tls=False,
                     caller_secret_labels={"modelplane.ai/inference-keys": "true"},
                     auth_header=None,
+                    proxy=None,
                 )
             ),
             required_resources={
@@ -3373,7 +3413,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
@@ -3484,7 +3524,7 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_xr(name="eu", tls=True, caller_secret_labels={"team": "ml"}, auth_header=None)
+                composite=_xr(name="eu", tls=True, caller_secret_labels={"team": "ml"}, auth_header=None, proxy=None)
             ),
             required_resources={
                 "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
@@ -3539,7 +3579,7 @@ COMPOSE_CASES = [
                             }
                         )
                     ),
-                    "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-proxy": _envoy_proxy(lb_config=None, drain_timeout="300s", grace_period=None, strategy=None),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=True, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
