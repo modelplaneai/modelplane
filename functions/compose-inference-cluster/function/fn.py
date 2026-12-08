@@ -19,16 +19,24 @@ cluster. It dispatches on the cluster source (GKE, EKS, etc., or
 Existing) to determine how the cluster is obtained, then composes a
 ServingStack on it.
 
-Node pools reference InferenceClasses. For provisioned clusters
-the class's provisioning block describes how to build the pool (a GPU
-pool when it names an accelerator, a CPU pool when it doesn't); for BYO
-(Existing) clusters the class is a pure description of pools that
-already exist. Either way, the class's devices populate
+Node pools reference a class that describes their hardware: Inference
+pools an InferenceClass, System pools a SystemClass. For provisioned
+clusters the class's provisioning block describes how to build the
+pool (for an InferenceClass, a GPU pool when it names an accelerator,
+a CPU pool when it doesn't); for BYO (Existing) clusters an
+InferenceClass is a pure description of pools that already exist.
+Either way, an InferenceClass's devices populate
 status.schedulablePools so the scheduler can match models.
 
-For provisioned clusters, a system node pool is injected automatically
-to host control-plane components (Envoy Gateway, Prometheus, etc.).
-The system pool is not exposed in the user-facing API.
+For provisioned clusters, a system node pool hosts control-plane
+components (Envoy Gateway, Prometheus, etc.). A default one is
+injected automatically unless the user declares their own pools with
+role System, which pass through to the cloud cluster XR and replace
+the injected default.
+
+nodePools may be omitted entirely: the cluster then has no Inference
+pools and serves no models of its own, but the system pool and serving
+stack still come up, so it can host just the inference gateway.
 """
 
 from typing import Final, Literal
@@ -53,6 +61,7 @@ from models.ai.modelplane.infrastructure.servingstack import v1alpha1 as ssv1alp
 from models.ai.modelplane.infrastructure.upcloudcluster import v1alpha1 as upcloudv1alpha1
 from models.ai.modelplane.infrastructure.vultrcluster import v1alpha1 as vultrv1alpha1
 from models.ai.modelplane.modelcache import v1alpha1 as mcv1alpha1
+from models.ai.modelplane.systemclass import v1alpha1 as sclv1alpha1
 from models.io.crossplane.apiextensions.managedresourceactivationpolicy import (
     v1alpha1 as mrapv1alpha1,
 )
@@ -317,6 +326,14 @@ def _relay(observed: fnv1.Resource | None, typ: str, *, after: resource.Conditio
     return resource.Condition(typ=typ, status="False", reason=CONDITION_REASON_PROVISIONING)
 
 
+def _system_pool_size(pool: v1alpha1.NodePool) -> int:
+    """A System pool's node count, floored by minNodeCount.
+
+    The floor applies to autoscaled and fixed pools alike: EKS and AKS
+    reject a pool seeded below its autoscaling floor."""
+    return max(pool.nodeCount or 1, pool.minNodeCount or 0)
+
+
 def _gateway_hostname(cluster_name: str) -> str:
     """The internal name an InferenceGateway addresses this cluster's gateway by.
 
@@ -370,6 +387,9 @@ class Composer:
         # Resolved InferenceClasses, keyed by class name. Populated by
         # resolve_classes().
         self.classes: dict[str, iclv1alpha1.InferenceClass] = {}
+        # Resolved SystemClasses, keyed by class name. Populated by
+        # resolve_classes().
+        self.system_classes: dict[str, sclv1alpha1.SystemClass] = {}
         # Resolved CapacityReservations, keyed by reservation name. Populated by
         # resolve_reservations().
         self.reservations: dict[str, crv1alpha1.CapacityReservation] = {}
@@ -478,8 +498,8 @@ class Composer:
         _LABEL_CLUSTER), and the ModelCaches staging onto it, drive the deletion
         guard and the mirrored namespaces; the InferenceGateways carry the
         client CAs the cluster gateway must accept, and those running here also
-        drive the guard; and the InferenceClasses and CapacityReservations back
-        the node pools.
+        drive the guard; and the InferenceClasses, SystemClasses and
+        CapacityReservations back the node pools.
         """
         name = _name(self.xr.metadata)
         for kind, key in (("ModelReplica", "model-replicas"), ("ModelRoute", "model-routes")):
@@ -507,12 +527,20 @@ class Composer:
             api_version="modelplane.ai/v1alpha1",
             kind="InferenceGateway",
         )
-        for class_name in sorted({p.className for p in (self.xr.spec.nodePools or [])}):
+        for class_name in sorted({p.className for p in (self.xr.spec.nodePools or []) if p.role != "System"}):
             response.require_resources(
                 self.rsp,
                 name=f"class-{class_name}",
                 api_version="modelplane.ai/v1alpha1",
                 kind="InferenceClass",
+                match_name=class_name,
+            )
+        for class_name in sorted({p.className for p in (self.xr.spec.nodePools or []) if p.role == "System"}):
+            response.require_resources(
+                self.rsp,
+                name=f"system-class-{class_name}",
+                api_version="modelplane.ai/v1alpha1",
+                kind="SystemClass",
                 match_name=class_name,
             )
         for reservation_name in sorted(
@@ -586,8 +614,8 @@ class Composer:
         self.rsp.desired.resources[_DELETION_GUARD_RESOURCE_KEY].ready = fnv1.READY_TRUE
 
     def compose_input_usages(self) -> None:
-        """Block deletion of the InferenceClasses and CapacityReservations the
-        node pools reference.
+        """Block deletion of the InferenceClasses, SystemClasses and
+        CapacityReservations the node pools reference.
 
         The function fails every reconcile while one of them is missing, so
         deleting one in use would stop this cluster reconciling until it's
@@ -602,7 +630,11 @@ class Composer:
         ClusterUsages, so neither would ever finish.
         """
         name = _name(self.xr.metadata)
-        inputs = [("InferenceClass", c) for c in self.classes] + [("CapacityReservation", r) for r in self.reservations]
+        inputs = (
+            [("InferenceClass", c) for c in self.classes]
+            + [("SystemClass", s) for s in self.system_classes]
+            + [("CapacityReservation", r) for r in self.reservations]
+        )
         for kind, ref in inputs:
             key = f"usage-{kind.lower()}-{ref}"
             resource.update(
@@ -709,6 +741,10 @@ class Composer:
         )
         pc = resource.child_name(_name(self.xr.metadata), "cluster-kubeconfig")
         for pool in self.xr.spec.nodePools or []:
+            # System pools host no models, so nothing schedules against them
+            # and nothing reads an observation of one.
+            if pool.role == "System":
+                continue
             key = f"pool-observation-{pool.name}"
             if not (backend_ready or key in self.req.observed.resources):
                 continue
@@ -784,10 +820,12 @@ class Composer:
                 self.gateway_cas[_name(gw.metadata)] = gw.status.clientCACertificate
 
     def resolve_classes(self) -> bool:
-        """Declare and fetch every InferenceClass referenced by
-        spec.nodePools[].className (required in require_inputs). Returns False,
-        having failed the reconcile, if any is missing."""
-        class_names = sorted({p.className for p in (self.xr.spec.nodePools or [])})
+        """Declare and fetch every class referenced by
+        spec.nodePools[].className (required in require_inputs): an
+        InferenceClass per Inference pool, a SystemClass per System pool.
+        Returns False, having failed the reconcile, if any is missing."""
+        class_names = sorted({p.className for p in (self.xr.spec.nodePools or []) if p.role != "System"})
+        system_class_names = sorted({p.className for p in (self.xr.spec.nodePools or []) if p.role == "System"})
 
         missing: list[str] = []
         for name in class_names:
@@ -804,6 +842,20 @@ class Composer:
 
         if missing:
             self.fail(CONDITION_REASON_WAITING_FOR_CLASSES, f"Waiting for InferenceClasses: {', '.join(missing)}")
+            return False
+
+        missing = []
+        for name in system_class_names:
+            if f"system-class-{name}" not in self.req.required_resources:
+                return False
+            d = request.get_required_resource(self.req, f"system-class-{name}")
+            if d is None:
+                missing.append(name)
+                continue
+            self.system_classes[name] = sclv1alpha1.SystemClass.model_validate(d)
+
+        if missing:
+            self.fail(CONDITION_REASON_WAITING_FOR_CLASSES, f"Waiting for SystemClasses: {', '.join(missing)}")
             return False
 
         return True
@@ -1441,7 +1493,9 @@ class Composer:
         """Each node pool's state, as the cloud cluster XR composed as cluster reports it.
 
         A pool the cloud cluster XR doesn't report is Pending, as every pool is
-        before the cloud cluster XR exists.
+        before the cloud cluster XR exists. System pools are skipped, as in
+        schedulable_pools: the cloud functions never report them, so relaying
+        them would show Pending forever.
         """
         observed = self.req.observed.resources.get(cluster)
         status = (resource.struct_to_dict(observed.resource).get("status") or {}) if observed else {}
@@ -1451,6 +1505,7 @@ class Composer:
             if pool.name in reported
             else v1alpha1.NodePoolModel(name=pool.name, state=_POOL_STATE_PENDING)
             for pool in self.xr.spec.nodePools or []
+            if pool.role != "System"
         ]
 
     def derive_conditions(self, *, cluster: str | None) -> None:
@@ -1506,13 +1561,39 @@ class Composer:
         Combines the cluster-level config (region) with the GPU pools derived
         from the user's node pools + referenced classes. The project is derived
         by compose-gke-cluster from the referenced ProviderConfig. The system
-        pool is injected by compose-gke-cluster.
+        pool is injected by compose-gke-cluster unless the user declares their
+        own System pools, which pass through with their SystemClass's shape.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         gke_node_pools: list[gkev1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.gke:
+                    msg = f"SystemClass {pool.className} has no GKE provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                sprov = scl.spec.provisioning.gke
+                system_pool = gkev1alpha1.NodePool(
+                    name=pool.name,
+                    role="System",
+                    machineType=sprov.machineType,
+                    diskSizeGb=sprov.diskSizeGb,
+                    nodeCount=_system_pool_size(pool),
+                    minNodeCount=pool.minNodeCount,
+                    maxNodeCount=pool.maxNodeCount,
+                )
+                # A System pool without maxNodeCount is fixed-size, but the
+                # GKECluster XRD defaults the autoscaling bounds, so omitting
+                # them would autoscale the pool anyway. Pin both to the node
+                # count instead.
+                if pool.maxNodeCount is None:
+                    system_pool.minNodeCount = system_pool.nodeCount
+                    system_pool.maxNodeCount = system_pool.nodeCount
+                gke_node_pools.append(system_pool)
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.gke:
                 msg = f"InferenceClass {pool.className} has no GKE provisioning block"
@@ -1591,13 +1672,38 @@ class Composer:
 
         Combines the cluster-level config (region) with GPU node pools
         derived from the user's node pools + referenced classes. The
-        system pool is injected by compose-eks-cluster.
+        system pool is injected by compose-eks-cluster unless the user
+        declares their own System pools, which pass through with their
+        SystemClass's shape.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         eks_node_pools: list[eksv1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.eks:
+                    msg = f"SystemClass {pool.className} has no EKS provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                sprov = scl.spec.provisioning.eks
+                system_pool = eksv1alpha1.NodePool(
+                    name=pool.name,
+                    role="System",
+                    instanceType=sprov.instanceType,
+                    diskSizeGb=sprov.diskSizeGb,
+                    nodeCount=_system_pool_size(pool),
+                    minNodeCount=pool.minNodeCount,
+                    maxNodeCount=pool.maxNodeCount,
+                )
+                # Pin a fixed-size pool's bounds to its node count, as for
+                # GKE above: the EKSCluster XRD defaults them.
+                if pool.maxNodeCount is None:
+                    system_pool.minNodeCount = system_pool.nodeCount
+                    system_pool.maxNodeCount = system_pool.nodeCount
+                eks_node_pools.append(system_pool)
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.eks:
                 msg = f"InferenceClass {pool.className} has no EKS provisioning block"
@@ -1677,13 +1783,38 @@ class Composer:
 
         Combines the cluster-level config (location) with GPU node pools
         derived from the user's node pools + referenced classes. The
-        system pool is injected by compose-aks-cluster.
+        system pool is injected by compose-aks-cluster unless the user
+        declares their own System pools, which pass through with their
+        SystemClass's shape.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         aks_node_pools: list[aksv1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.aks:
+                    msg = f"SystemClass {pool.className} has no AKS provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                sprov = scl.spec.provisioning.aks
+                system_pool = aksv1alpha1.NodePool(
+                    name=pool.name,
+                    role="System",
+                    vmSize=sprov.vmSize,
+                    diskSizeGb=sprov.diskSizeGb,
+                    nodeCount=_system_pool_size(pool),
+                    minNodeCount=pool.minNodeCount,
+                    maxNodeCount=pool.maxNodeCount,
+                )
+                # Pin a fixed-size pool's bounds to its node count, as for
+                # GKE above: the AKSCluster XRD defaults them.
+                if pool.maxNodeCount is None:
+                    system_pool.minNodeCount = system_pool.nodeCount
+                    system_pool.maxNodeCount = system_pool.nodeCount
+                aks_node_pools.append(system_pool)
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.aks:
                 msg = f"InferenceClass {pool.className} has no AKS provisioning block"
@@ -1745,13 +1876,37 @@ class Composer:
 
         Combines the cluster-level config (project, credentials) with GPU
         node pools derived from the user's node pools + referenced classes.
-        The system pool is injected by compose-nebius-cluster.
+        The system pool is injected by compose-nebius-cluster unless the
+        user declares their own System pools, which pass through with their
+        SystemClass's platform and preset.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         nebius_node_pools: list[nebiusv1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.nebius:
+                    msg = f"SystemClass {pool.className} has no Nebius provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                sprov = scl.spec.provisioning.nebius
+                system_pool = nebiusv1alpha1.NodePool(
+                    name=pool.name,
+                    role="System",
+                    platform=sprov.platform,
+                    preset=sprov.preset,
+                    diskSizeGb=sprov.diskSizeGb,
+                    nodeCount=_system_pool_size(pool),
+                )
+                # As for GPU pools below, only set the autoscaling bounds
+                # when the pool opts in, so fixed-size pools stay fixed.
+                if pool.maxNodeCount is not None:
+                    system_pool.maxNodeCount = pool.maxNodeCount
+                    system_pool.minNodeCount = pool.minNodeCount
+                nebius_node_pools.append(system_pool)
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.nebius:
                 msg = f"InferenceClass {pool.className} has no Nebius provisioning block"
@@ -1900,13 +2055,34 @@ class Composer:
 
         Combines the cluster-level config (region) with GPU node pools
         derived from the user's node pools + referenced classes. The
-        system pool is injected by compose-vultr-cluster.
+        system pool is injected by compose-vultr-cluster unless the user
+        declares their own System pools, which pass through with their
+        SystemClass's plan.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         vultr_node_pools: list[vultrv1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.vultr:
+                    msg = f"SystemClass {pool.className} has no Vultr provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                system_pool = vultrv1alpha1.NodePool(
+                    name=pool.name,
+                    role="System",
+                    plan=scl.spec.provisioning.vultr.plan,
+                    nodeCount=_system_pool_size(pool),
+                )
+                # As for GPU pools below, only set the autoscaling bounds
+                # when the pool opts in, so fixed-size pools stay fixed.
+                if pool.maxNodeCount is not None:
+                    system_pool.maxNodeCount = pool.maxNodeCount
+                    system_pool.minNodeCount = pool.minNodeCount
+                vultr_node_pools.append(system_pool)
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.vultr:
                 msg = f"InferenceClass {pool.className} has no Vultr provisioning block"
@@ -2031,6 +2207,8 @@ class Composer:
         skipped here and reported by compose_civo_cluster."""
         pools: list[str] = []
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.civo:
                 continue
@@ -2044,13 +2222,34 @@ class Composer:
 
         Combines the cluster-level config (region) with GPU node pools
         derived from the user's node pools + referenced classes. The
-        system pool is injected by compose-civo-cluster.
+        system pool is injected by compose-civo-cluster unless the user
+        declares their own System pools, which pass through with their
+        SystemClass's size.
 
         Returns False, having failed the reconcile, if a node pool is invalid.
         """
         civo_node_pools: list[civov1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                scl = self.system_classes[pool.className]
+                if not scl.spec.provisioning.civo:
+                    msg = f"SystemClass {pool.className} has no Civo provisioning block"
+                    self.fail(CONDITION_REASON_INVALID_NODE_POOL, msg)
+                    return False
+                civo_node_pools.append(
+                    civov1alpha1.NodePool(
+                        name=pool.name,
+                        role="System",
+                        size=scl.spec.provisioning.civo.size,
+                        # The pool is fixed-size (the XRD rejects
+                        # maxNodeCount on Civo System pools), so
+                        # minNodeCount acts as a floor on the node count
+                        # rather than an autoscaling bound.
+                        nodeCount=_system_pool_size(pool),
+                    )
+                )
+                continue
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.civo:
                 msg = f"InferenceClass {pool.className} has no Civo provisioning block"
@@ -2172,6 +2371,8 @@ class Composer:
         coreweave_node_pools: list[coreweavev1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            # The XRD rejects System pools on CoreWeave, so every pool here
+            # references an InferenceClass.
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.coreweave:
                 msg = f"InferenceClass {pool.className} has no CoreWeave provisioning block"
@@ -2300,6 +2501,8 @@ class Composer:
         upcloud_node_pools: list[upcloudv1alpha1.NodePool] = []
 
         for pool in self.xr.spec.nodePools or []:
+            # The XRD rejects System pools on UpCloud, so every pool here
+            # references an InferenceClass.
             cls = self.classes[pool.className]
             if not cls.spec.provisioning or not cls.spec.provisioning.upcloud:
                 msg = f"InferenceClass {pool.className} has no UpCloud provisioning block"
@@ -2594,10 +2797,13 @@ class Composer:
         count. Once the cluster agent has observed the pool, we also record the
         nodes it has now and how many devices are free on them, which the
         scheduler fits replicas against. Nothing here is specific to GPUs: a CPU
-        pool's dra.cpu device lists like any other.
+        pool's dra.cpu device lists like any other. System pools host no models,
+        so they don't appear here.
         """
         pools = []
         for pool in self.xr.spec.nodePools or []:
+            if pool.role == "System":
+                continue
             cls = self.classes[pool.className]
             # Copy the class's devices verbatim, from the InferenceClass's model
             # to the InferenceCluster's. model_dump drops None fields, keeping

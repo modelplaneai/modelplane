@@ -176,6 +176,7 @@ flowchart TD
 |----------|-------|------------|---------|
 | `InferenceGateway` | Cluster | Platform team | Control plane routing infrastructure |
 | `InferenceClass` | Cluster | Platform team (or Modelplane defaults) | Hardware recipe: devices + provisioning |
+| `SystemClass` | Cluster | Platform team | System pool machine recipe: per-cloud provisioning only |
 | `InferenceCluster` | Cluster | Platform team | A GPU cluster in the inference fleet |
 | `ModelDeployment` | Namespace | ML team | Self-contained model deployment spec |
 | `ModelReplica` | Namespace | Modelplane (composed) | One complete serving instance |
@@ -273,8 +274,13 @@ InfiniBand is `h200-8x-ib` (no provisioning).
 
 A GPU cluster in the inference fleet. Cluster-level metadata is captured in
 standard Kubernetes labels, which are the matching surface for
-`ModelDeployment.clusterSelector`. Each pool references an `InferenceClass` for
-its hardware capabilities and (for provisioned clusters) provisioning recipe.
+`ModelDeployment.clusterSelector`. Each pool references a class for its
+hardware: an `InferenceClass` for Inference pools (capabilities and, for
+provisioned clusters, a provisioning recipe), a `SystemClass` for System
+pools (provisioning only; system nodes serve no models). A `SystemClass`
+carries each cloud's own sizing fields, like an instance type on EKS or a
+platform and preset on Nebius, so System pools get their hardware the same
+way Inference pools do.
 
 ```yaml
 apiVersion: modelplane.ai/v1alpha1
@@ -309,7 +315,9 @@ For provisioned clusters (e.g. source: GKE), the composition function reads
 `InferenceCluster.cluster.gke` for the project and region, and each pool's
 `InferenceClass.provisioning.gke` for the machine type and GPU config. It
 combines them to provision the GKE node pool. System pools (non-GPU, for running
-the inference stack) are provisioned using opinionated defaults.
+the inference stack) are provisioned using opinionated defaults, unless the
+cluster declares its own pools with `role: System`, each sized by a
+`SystemClass`, which replace the injected default.
 
 For existing clusters (source: Existing), a kubeconfig Secret provides access.
 Modelplane installs all of the software it needs on the cluster but doesn't

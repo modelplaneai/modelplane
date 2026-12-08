@@ -16,8 +16,10 @@ Each cluster has:
   provisions the full cluster) or `Existing` (bring a cluster you manage yourself). See
   [Supported Providers]({{< ref "platform/providers.md" >}}) for the clouds and
   neoclouds Modelplane runs on.
-- One or more **node pools**, each referencing an `InferenceClass` for its
-  hardware capabilities and provisioning recipe.
+- Any number of **node pools**, each referencing a class for its hardware
+  capabilities and provisioning recipe: an `InferenceClass` for Inference
+  pools, a `SystemClass` for System pools. A cluster may declare none at
+  all and just host the inference gateway.
 - **Labels** for organizational metadata: tier, region, provider. These are the
   matching surface for `ModelDeployment.clusterSelector`.
 
@@ -46,12 +48,108 @@ The `cluster.source` discriminator picks one of two models:
   pools from each pool's `InferenceClass`, labels the pool's nodes so the
   scheduler's placement is enforced, and provisions the storage class for model
   weights. It also injects a non-GPU **system pool** with opinionated defaults to
-  run the inference stack, so you only declare the GPU pools you want.
+  run the inference stack, so you only declare the Inference pools you want,
+  if any. To size the system pool yourself, declare one - see
+  [System node pools](#system-node-pools).
 - **Existing (`Existing`).** A kubeconfig `Secret` provides access to a cluster
   you run yourself. Modelplane installs the serving stack it needs but doesn't
   provision infrastructure, and each pool's `InferenceClass` provides hardware
   capabilities for scheduling only. You're responsible for the cluster meeting
   [Modelplane's requirements](#requirements-for-an-existing-cluster).
+
+## System node pools
+
+A provisioned cluster has a **system pool**: a few non-GPU nodes that run
+the inference stack. Modelplane creates one with sensible defaults, so most
+clusters never mention it.
+
+To pick the machine size or node counts yourself, declare a pool with
+`role: System` referencing a `SystemClass`. A `SystemClass` is the System
+pool's counterpart to `InferenceClass`, with each cloud's own sizing
+fields - an instance type on EKS, a platform and preset on Nebius, a disk
+size where the cloud takes one - and no devices, because system nodes
+don't serve models. A class's `provisioning` is immutable, so changing
+a pool's shape means creating a new class. On GKE, AKS and Nebius,
+point the pool's `className` at it. On EKS, declare a new System pool
+for it instead: a node group's instance type and disk size are
+create-only, so pointing the existing pool at the new class is
+refused. On Vultr and Civo,
+recreate the cluster: the inline pool is create-only.
+
+```yaml
+apiVersion: modelplane.ai/v1alpha1
+kind: SystemClass
+metadata:
+  name: eks-m6i-2xlarge
+spec:
+  provisioning:
+    provider: EKS
+    eks:
+      instanceType: m6i.2xlarge
+      diskSizeGb: 200
+---
+apiVersion: modelplane.ai/v1alpha1
+kind: InferenceCluster
+metadata:
+  name: eks-h100
+spec:
+  cluster:
+    source: EKS
+    eks:
+      region: us-west-2
+  nodePools:
+    - name: infra
+      role: System
+      className: eks-m6i-2xlarge
+      minNodeCount: 1
+      maxNodeCount: 3
+    - name: h100-pool
+      className: h100-8x
+```
+
+Declaring one or more System pools replaces the pool Modelplane would
+otherwise create. With `maxNodeCount` set, the pool autoscales between
+`minNodeCount` (keep it at 1 or higher) and `maxNodeCount`; without it,
+the pool is fixed-size at the larger of `nodeCount` and `minNodeCount`.
+Prefer autoscaling: cloud maintenance can cordon the whole pool before
+draining it, and a fixed pool leaves the evicted serving pods Pending
+until a node comes back, while an autoscaled pool adds one for them. On
+Civo a System pool is always fixed-size, because it maps to the cluster's
+create-only inline pool, which the cluster autoscaler cannot scale, so
+`maxNodeCount` is rejected there. AKS, Vultr and Civo take at most one
+System pool: one pool goes inline on the cluster, and `nodePools` is a
+map keyed by name, so list order couldn't say which of several pools
+that would be. On GKE the cluster
+is regional and a System pool spans the region's default zones, where the
+node count and the autoscaling bounds apply per zone, so a pool with
+`maxNodeCount: 3` can run up to three nodes in each zone.
+
+Declaring a System pool on a running cluster moves the serving stack:
+
+- On GKE, EKS, and Nebius the injected pool is kept until the declared
+  pool is Ready, then deleted, and the serving stack reschedules onto the
+  new nodes.
+- On AKS the declared pool becomes the cluster's default node pool, which
+  AKS rotates through a temporary pool, recycling every node in it. The
+  rotation also happens when the pool's `className` moves to a
+  `SystemClass` with a different VM size.
+- On Vultr and Civo, System pools map to the cluster's create-only inline
+  pool, so they are immutable: declare them when you create the cluster,
+  and recreate it to change them.
+- Renaming or removing a declared System pool deletes it right away, with
+  no handover: declare the replacement pool first, and drop the old one
+  once the new one is Ready. Dropping every declared System pool brings
+  the injected default back, in the same reconcile that deletes them.
+
+Each of these moves drains the serving-path pods and reschedules them onto
+the new nodes, so expect a brief window where requests through the
+cluster's gateway fail.
+
+Inference pools are optional too. Omit `nodePools` entirely, or declare
+only a System pool, for a cluster that doesn't serve models of its own,
+such as one that only hosts the inference gateway. The system pool and the
+serving stack still come up, and `status.schedulablePools` is empty, so no
+`ModelDeployment` schedules there.
 
 ## Requirements for an existing cluster
 

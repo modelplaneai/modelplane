@@ -302,7 +302,7 @@ class ReservationRef(BaseModel):
 class NodePool(BaseModel):
     className: constr(min_length=1, max_length=253)
     """
-    Name of the InferenceClass describing this pool's hardware.
+    Name of the class describing this pool's hardware: an InferenceClass for Inference pools, a SystemClass for System pools.
     """
     fabric: Fabric | None = None
     """
@@ -321,6 +321,10 @@ class NodePool(BaseModel):
     reservationRef: ReservationRef | None = None
     """
     CapacityReservation backing this node pool. GKE and EKS only. The pool only uses the referenced reservation, and never falls back to on-demand capacity, so nodeCount must not exceed the reserved instance count. The reservation's provider must match the cluster's source. On GKE the pool's zones must be exactly the reservation's zone; on EKS they must be the reservation's Availability Zone. Immutable, because neither cloud can move an existing node pool onto or off a reservation. Omit for on-demand pools.
+    """
+    role: Literal['System', 'Inference'] | None = 'Inference'
+    """
+    Determines what workloads this pool runs. Inference pools host inference workloads and take their shape from the InferenceClass named in className. System pools host the serving stack and infrastructure components and take their shape from the SystemClass named in className; declaring one or more System pools replaces the automatically provisioned system pool.
     """
     zones: list[str] | None = None
     """
@@ -355,9 +359,9 @@ class Spec(BaseModel):
     """
     Configures how Crossplane will reconcile this composite resource
     """
-    nodePools: list[NodePool] | None = Field(None, max_length=8, min_length=1)
+    nodePools: list[NodePool] | None = Field(None, max_length=8)
     """
-    Inference node pools available on this cluster. Each pool references an InferenceClass that describes the hardware shape and (for provisioned clusters) how to create the pool. System pools for control-plane components are provisioned automatically.
+    Node pools available on this cluster. Inference pools (the default role) reference an InferenceClass that describes the hardware shape and (for provisioned clusters) how to create the pool. System pools host the serving stack and other infrastructure components and reference a SystemClass; one is provisioned automatically unless you declare your own with role System, in which case only your System pools are created. Omit nodePools (or declare only System pools) for a cluster without Inference pools, such as one that only hosts the inference gateway.
     """
     placement: Placement | None = None
     """
@@ -504,12 +508,12 @@ class Status(BaseModel):
     """
     nodePools: list[NodePoolModel] | None = Field(None, max_length=8)
     """
-    The provisioning state of each node pool in spec.nodePools, as the cluster Modelplane provisions reports it. Not set when source is Existing, because Modelplane doesn't provision those pools.
+    The provisioning state of each Inference pool in spec.nodePools, as the cluster Modelplane provisions reports it. System pools are left out, because the provisioned cluster doesn't report them. Not set when source is Existing, because Modelplane doesn't provision those pools.
     """
     providerConfigRef: ProviderConfigRef | None = None
     schedulablePools: list[SchedulablePool] | None = Field(None, max_length=8)
     """
-    Schedulable node pools on this cluster - GPU and CPU alike; every pool whose class declares devices - derived from the referenced classes, the per-pool node counts, and what the cluster agent observes of each pool. ModelDeployment scheduling matches against these.
+    Schedulable node pools on this cluster - GPU and CPU alike; every pool whose class declares devices - derived from the referenced classes, the per-pool node counts, and what the cluster agent observes of each pool. System pools don't appear here. ModelDeployment scheduling matches against these.
     """
 
 

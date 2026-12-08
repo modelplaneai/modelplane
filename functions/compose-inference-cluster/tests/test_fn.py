@@ -131,6 +131,20 @@ def _cpu_inference_class(*, name: str, cpus: str, provisioning: dict) -> fnv1.Re
     )
 
 
+def _system_class(*, name: str, provisioning: dict) -> fnv1.Resource:
+    """A SystemClass describing a System pool's machines, as its class requirement returns it."""
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "modelplane.ai/v1alpha1",
+                "kind": "SystemClass",
+                "metadata": {"name": name},
+                "spec": {"provisioning": provisioning},
+            }
+        )
+    )
+
+
 def _capacity_reservation(*, name: str, spec: dict) -> fnv1.Resource:
     """A CapacityReservation with spec, as its reservation requirement returns it."""
     return fnv1.Resource(
@@ -251,10 +265,15 @@ def _gke_cluster(*, credentials: dict | None, reservation: dict | None, ready: f
 
 
 def _eks_cluster(
-    *, zones: list[str], capacity_reservation: dict | None, fabric: str | None, ready: fnv1.Ready
+    *,
+    zones: list[str],
+    capacity_reservation: dict | None,
+    fabric: str | None,
+    system_pool: dict | None,
+    ready: fnv1.Ready,
 ) -> fnv1.Resource:
-    """The composed EKSCluster with l4-pool in zones, setting its capacityReservation and fabric unless they're
-    None."""
+    """The composed EKSCluster with l4-pool in zones, setting its capacityReservation, fabric,
+    and a leading user System pool unless they're None."""
     pool: dict = {
         "name": "l4-pool",
         "role": "GPU",
@@ -270,13 +289,16 @@ def _eks_cluster(
         pool["capacityReservation"] = capacity_reservation
     if fabric is not None:
         pool["fabric"] = fabric
+    spec: dict = {"region": "us-west-2", "kubernetesVersion": "1.36", "nodePools": [pool]}
+    if system_pool is not None:
+        spec["nodePools"] = [system_pool, pool]
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
                 "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
                 "kind": "EKSCluster",
                 "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
-                "spec": {"region": "us-west-2", "kubernetesVersion": "1.36", "nodePools": [pool]},
+                "spec": spec,
             }
         ),
         ready=ready,
@@ -1058,6 +1080,407 @@ COMPOSE_CASES = [
                     "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
                     "class-gpu-l4": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The System pool replaces the default compose-gke-cluster would otherwise
+    # inject, and hosts no GPUs, so status.schedulablePools lists only the GPU
+    # pool.
+    ComposeCase(
+        name="GKESystemPool",
+        reason="A user System pool passes through to the GKECluster's spec with its SystemClass's machine type and disk, and status.schedulablePools lists only the GPU pool.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="GKE", gke=v1alpha1.Gke(region="us-central1")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-e2-standard-8",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-central1-a"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "GKE",
+                                "gke": {
+                                    "machineType": "g2-standard-48",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-e2-standard-8": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-e2-standard-8",
+                            provisioning={
+                                "provider": "GKE",
+                                "gke": {"machineType": "e2-standard-8"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l4-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4": _input_usage(kind="InferenceClass", name="gpu-l4"),
+                    "usage-systemclass-sys-e2-standard-8": _input_usage(kind="SystemClass", name="sys-e2-standard-8"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "gke-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "GKECluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "region": "us-central1",
+                                    "kubernetesVersion": "1.35",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "machineType": "e2-standard-8",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 3,
+                                        },
+                                        {
+                                            "name": "l4-pool",
+                                            "role": "GPU",
+                                            "machineType": "g2-standard-48",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                            "minNodeCount": None,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-l4", "acceleratorCount": 1},
+                                            "zones": ["us-central1-a"],
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4"
+                    ),
+                    "system-class-sys-e2-standard-8": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-e2-standard-8"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The GKECluster XRD defaults the autoscaling bounds, so a fixed-size
+    # System pool pins both to its node count rather than omitting them.
+    ComposeCase(
+        name="GKESystemPoolFixed",
+        reason="A System pool without maxNodeCount is fixed-size, pinning the GKECluster pool's autoscaling bounds to its node count.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="GKE", gke=v1alpha1.Gke(region="us-central1")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-e2-standard-8",
+                            nodeCount=2,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-central1-a"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "GKE",
+                                "gke": {
+                                    "machineType": "g2-standard-48",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-e2-standard-8": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-e2-standard-8",
+                            provisioning={
+                                "provider": "GKE",
+                                "gke": {"machineType": "e2-standard-8"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l4-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4": _input_usage(kind="InferenceClass", name="gpu-l4"),
+                    "usage-systemclass-sys-e2-standard-8": _input_usage(kind="SystemClass", name="sys-e2-standard-8"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "gke-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "GKECluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "region": "us-central1",
+                                    "kubernetesVersion": "1.35",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "machineType": "e2-standard-8",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                            "minNodeCount": 2,
+                                            "maxNodeCount": 2,
+                                        },
+                                        {
+                                            "name": "l4-pool",
+                                            "role": "GPU",
+                                            "machineType": "g2-standard-48",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                            "minNodeCount": None,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-l4", "acceleratorCount": 1},
+                                            "zones": ["us-central1-a"],
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4"
+                    ),
+                    "system-class-sys-e2-standard-8": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-e2-standard-8"
                     ),
                 },
             ),
@@ -1947,6 +2370,108 @@ COMPOSE_CASES = [
                     "class-gpu-l4": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4"
                     ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="GKENoNodePools",
+        reason="nodePools is optional, so a cluster with none composes a GKECluster with no pools and empty status.schedulablePools, able to host only the inference gateway.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="GKE", gke=v1alpha1.Gke(region="us-central1")),
+                    node_pools=None,
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(schedulable_pools=[], node_pools=[], cache=None, gateway=None),
+                resources={
+                    "activation": _activation_policy(
+                        activate=[
+                            "projectiammembers.cloudplatform.gcp.m.upbound.io",
+                            "projectservices.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccounts.cloudplatform.gcp.m.upbound.io",
+                            "serviceaccountkeys.cloudplatform.gcp.m.upbound.io",
+                            "networks.compute.gcp.m.upbound.io",
+                            "subnetworks.compute.gcp.m.upbound.io",
+                            "clusters.container.gcp.m.upbound.io",
+                            "nodepools.container.gcp.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "gke-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "GKECluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "region": "us-central1",
+                                    "kubernetesVersion": "1.35",
+                                    "nodePools": [],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
                 },
             ),
             conditions=[
@@ -3191,6 +3716,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
@@ -3380,6 +3906,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
@@ -3584,6 +4111,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
@@ -3780,6 +4308,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
@@ -3858,7 +4387,14 @@ COMPOSE_CASES = [
                                 "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
                                 "spec": {
                                     "region": "us-central1",
-                                    "nodePools": [{"name": "system", "role": "System", "machineType": "e2-standard-4"}],
+                                    "nodePools": [
+                                        {
+                                            "name": "system",
+                                            "role": "System",
+                                            "machineType": "e2-standard-4",
+                                            "maxNodeCount": 3,
+                                        },
+                                    ],
                                 },
                                 "status": {
                                     "nodePools": [{"name": "l4-pool", "state": "Ready"}],
@@ -4182,6 +4718,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_TRUE,
                     ),
                     "cluster-provider-config-kubernetes": _cluster_provider_config(
@@ -4413,6 +4950,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                     "cluster-provider-config-kubernetes": _cluster_provider_config(
@@ -4652,6 +5190,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                     "cluster-provider-config-kubernetes": _cluster_provider_config(
@@ -4887,6 +5426,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a", "us-west-2b"],
                         capacity_reservation=None,
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_TRUE,
                     ),
                     "cluster-provider-config-kubernetes": _cluster_provider_config(
@@ -4945,6 +5485,278 @@ COMPOSE_CASES = [
                     type="ServingStackReady",
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="Provisioning",
+                ),
+            ],
+        ),
+    ),
+    # compose_pool_observations only checks the pools' roles once the
+    # backend is Ready, so this case runs with a Ready ServingStack.
+    ComposeCase(
+        name="SystemPoolNoObservation",
+        reason="With the ServingStack Ready, a PoolObservation is composed for the Inference pool but not for the System pool, which hosts no models.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-m6i-2xlarge",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4-eks",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-west-2a", "us-west-2b"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "eks-cluster": _observed_eks_cluster(
+                        ready=False,
+                        conditions=[
+                            {"type": "ClusterReady", "status": "True", "reason": "Available"},
+                            {
+                                "type": "NodePoolsReady",
+                                "status": "False",
+                                "reason": "Provisioning",
+                                "message": "0 of 1 node pools ready",
+                            },
+                        ],
+                        node_pools=[
+                            {"name": "l4-pool", "state": "Provisioning"},
+                        ],
+                        cache={"storageClassName": "modelplane-rwx-efs"},
+                    ),
+                    "cluster-provider-config-kubernetes": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "ClusterProviderConfig",
+                                "metadata": {"name": "test-cluster-cluster-kubeconfig-d0f89"},
+                            }
+                        ),
+                    ),
+                    "serving-stack": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "ServingStack",
+                                "metadata": {"name": "test-cluster-serving-stack-fd00b"},
+                                "spec": {
+                                    "secrets": [
+                                        {
+                                            "type": "Kubeconfig",
+                                            "name": "test-cluster-kubeconfig-abcde",
+                                            "key": "kubeconfig",
+                                        },
+                                    ],
+                                },
+                                "status": {
+                                    "conditions": [
+                                        {
+                                            "type": "Ready",
+                                            "status": "True",
+                                            "reason": "Available",
+                                            "lastTransitionTime": "2024-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4-eks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4-eks",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {
+                                    "instanceType": "g6.xlarge",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-m6i-2xlarge": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-m6i-2xlarge",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {"instanceType": "m6i.2xlarge", "diskSizeGb": 200},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[{"name": "l4-pool", "state": "Provisioning"}],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache={"storageClassName": "modelplane-rwx-efs"},
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4-eks": _input_usage(kind="InferenceClass", name="gpu-l4-eks"),
+                    "usage-systemclass-sys-m6i-2xlarge": _input_usage(kind="SystemClass", name="sys-m6i-2xlarge"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "eks-cluster": _eks_cluster(
+                        zones=["us-west-2a", "us-west-2b"],
+                        capacity_reservation=None,
+                        fabric=None,
+                        system_pool={
+                            "name": "sys-pool",
+                            "role": "System",
+                            "instanceType": "m6i.2xlarge",
+                            "diskSizeGb": 200,
+                            "nodeCount": 2,
+                            "minNodeCount": 1,
+                            "maxNodeCount": 3,
+                        },
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "cluster-provider-config-kubernetes": _cluster_provider_config(
+                        kubeconfig="test-cluster-kubeconfig-abcde", identity=None
+                    ),
+                    "serving-stack": _serving_stack(
+                        cloud="EKS",
+                        dra_drivers=("gpu.nvidia.com",),
+                        secrets=[{"type": "Kubeconfig", "name": "test-cluster-kubeconfig-abcde", "key": "kubeconfig"}],
+                        client_cas=None,
+                        gpu=None,
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "pool-observation-l4-pool": _pool_observation(pool="l4-pool"),
+                    "usage-eks-by-backend": _backend_usage(cluster_kind="EKSCluster"),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4-eks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4-eks"
+                    ),
+                    "system-class-sys-m6i-2xlarge": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-m6i-2xlarge"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="0 of 1 node pools ready",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
                 ),
             ],
         ),
@@ -5087,6 +5899,7 @@ COMPOSE_CASES = [
                         zones=["us-west-2a"],
                         capacity_reservation={"type": "CapacityBlock", "id": "cr-0123456789abcdef0"},
                         fabric=None,
+                        system_pool=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
@@ -5435,7 +6248,11 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                     ),
                     "eks-cluster": _eks_cluster(
-                        zones=["us-west-2a"], capacity_reservation=None, fabric="EFA", ready=fnv1.READY_UNSPECIFIED
+                        zones=["us-west-2a"],
+                        capacity_reservation=None,
+                        fabric="EFA",
+                        system_pool=None,
+                        ready=fnv1.READY_UNSPECIFIED,
                     ),
                 },
             ),
@@ -5469,6 +6286,777 @@ COMPOSE_CASES = [
                     type="ClusterReady",
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The System pool replaces the default compose-eks-cluster would otherwise
+    # inject, and hosts no GPUs, so status.schedulablePools lists only the GPU
+    # pool.
+    ComposeCase(
+        name="EKSSystemPool",
+        reason="A user System pool passes through to the EKSCluster's spec with its SystemClass's instance type and disk, and status.schedulablePools lists only the GPU pool.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-m6i-2xlarge",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4-eks",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-west-2a", "us-west-2b"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4-eks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4-eks",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {
+                                    "instanceType": "g6.xlarge",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-m6i-2xlarge": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-m6i-2xlarge",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {"instanceType": "m6i.2xlarge", "diskSizeGb": 200},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l4-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4-eks": _input_usage(kind="InferenceClass", name="gpu-l4-eks"),
+                    "usage-systemclass-sys-m6i-2xlarge": _input_usage(kind="SystemClass", name="sys-m6i-2xlarge"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "eks-cluster": _eks_cluster(
+                        zones=["us-west-2a", "us-west-2b"],
+                        capacity_reservation=None,
+                        fabric=None,
+                        system_pool={
+                            "name": "sys-pool",
+                            "role": "System",
+                            "instanceType": "m6i.2xlarge",
+                            "diskSizeGb": 200,
+                            "nodeCount": 2,
+                            "minNodeCount": 1,
+                            "maxNodeCount": 3,
+                        },
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4-eks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4-eks"
+                    ),
+                    "system-class-sys-m6i-2xlarge": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-m6i-2xlarge"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # EKS rejects a node group whose desired size is below its autoscaling
+    # floor, so an autoscaled System pool that leaves nodeCount at its
+    # default of 1 is seeded at minNodeCount instead.
+    ComposeCase(
+        name="EKSSystemPoolSeeded",
+        reason="An autoscaled System pool without nodeCount seeds the EKSCluster pool at minNodeCount, which EKS would otherwise reject.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-m6i-2xlarge",
+                            minNodeCount=2,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4-eks",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-west-2a", "us-west-2b"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4-eks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4-eks",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {
+                                    "instanceType": "g6.xlarge",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-m6i-2xlarge": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-m6i-2xlarge",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {"instanceType": "m6i.2xlarge", "diskSizeGb": 200},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l4-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4-eks": _input_usage(kind="InferenceClass", name="gpu-l4-eks"),
+                    "usage-systemclass-sys-m6i-2xlarge": _input_usage(kind="SystemClass", name="sys-m6i-2xlarge"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "eks-cluster": _eks_cluster(
+                        zones=["us-west-2a", "us-west-2b"],
+                        capacity_reservation=None,
+                        fabric=None,
+                        system_pool={
+                            "name": "sys-pool",
+                            "role": "System",
+                            "instanceType": "m6i.2xlarge",
+                            "diskSizeGb": 200,
+                            "nodeCount": 2,
+                            "minNodeCount": 2,
+                            "maxNodeCount": 3,
+                        },
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4-eks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4-eks"
+                    ),
+                    "system-class-sys-m6i-2xlarge": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-m6i-2xlarge"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The EKSCluster XRD defaults the autoscaling bounds, so a fixed-size
+    # System pool pins both to its node count rather than omitting them.
+    ComposeCase(
+        name="EKSSystemPoolFixed",
+        reason="A System pool without maxNodeCount is fixed-size, pinning the EKSCluster pool's autoscaling bounds to its node count.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-m6i-2xlarge",
+                            nodeCount=2,
+                        ),
+                        v1alpha1.NodePool(
+                            name="l4-pool",
+                            className="gpu-l4-eks",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                            zones=["us-west-2a", "us-west-2b"],
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l4-eks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l4-eks",
+                            count=1,
+                            memory="24Gi",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {
+                                    "instanceType": "g6.xlarge",
+                                    "diskSizeGb": 100,
+                                    "accelerator": {"type": "nvidia-l4", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-m6i-2xlarge": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-m6i-2xlarge",
+                            provisioning={
+                                "provider": "EKS",
+                                "eks": {"instanceType": "m6i.2xlarge", "diskSizeGb": 200},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l4-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l4-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "24Gi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l4-eks": _input_usage(kind="InferenceClass", name="gpu-l4-eks"),
+                    "usage-systemclass-sys-m6i-2xlarge": _input_usage(kind="SystemClass", name="sys-m6i-2xlarge"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "eks-cluster": _eks_cluster(
+                        zones=["us-west-2a", "us-west-2b"],
+                        capacity_reservation=None,
+                        fabric=None,
+                        system_pool={
+                            "name": "sys-pool",
+                            "role": "System",
+                            "instanceType": "m6i.2xlarge",
+                            "diskSizeGb": 200,
+                            "nodeCount": 2,
+                            "minNodeCount": 2,
+                            "maxNodeCount": 2,
+                        },
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l4-eks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l4-eks"
+                    ),
+                    "system-class-sys-m6i-2xlarge": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-m6i-2xlarge"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="SystemClassWrongProvider",
+        reason="An EKS System pool whose SystemClass has no EKS provisioning block is rejected with a fatal result.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-gke",
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "system-class-sys-gke": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-gke",
+                            provisioning={
+                                "provider": "GKE",
+                                "gke": {"machineType": "e2-standard-8"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "usage-systemclass-sys-gke": _input_usage(kind="SystemClass", name="sys-gke"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "eips.ec2.aws.m.upbound.io",
+                            "internetgateways.ec2.aws.m.upbound.io",
+                            "launchtemplates.ec2.aws.m.upbound.io",
+                            "natgateways.ec2.aws.m.upbound.io",
+                            "routes.ec2.aws.m.upbound.io",
+                            "routetables.ec2.aws.m.upbound.io",
+                            "routetableassociations.ec2.aws.m.upbound.io",
+                            "securitygroups.ec2.aws.m.upbound.io",
+                            "securitygroupegressrules.ec2.aws.m.upbound.io",
+                            "securitygroupingressrules.ec2.aws.m.upbound.io",
+                            "subnets.ec2.aws.m.upbound.io",
+                            "vpcs.ec2.aws.m.upbound.io",
+                            "filesystems.efs.aws.m.upbound.io",
+                            "mounttargets.efs.aws.m.upbound.io",
+                            "addons.eks.aws.m.upbound.io",
+                            "clusters.eks.aws.m.upbound.io",
+                            "clusterauths.eks.aws.m.upbound.io",
+                            "nodegroups.eks.aws.m.upbound.io",
+                            "podidentityassociations.eks.aws.m.upbound.io",
+                            "policies.iam.aws.m.upbound.io",
+                            "roles.iam.aws.m.upbound.io",
+                            "rolepolicyattachments.iam.aws.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "system-class-sys-gke": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-gke"
+                    ),
+                },
+            ),
+            results=[
+                fnv1.Result(severity=fnv1.SEVERITY_FATAL, message="SystemClass sys-gke has no EKS provisioning block")
+            ],
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="InvalidNodePool",
+                    message="SystemClass sys-gke has no EKS provisioning block",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for Accepted",
                 ),
                 fnv1.Condition(
                     type="NodePoolsReady",
@@ -5903,6 +7491,392 @@ COMPOSE_CASES = [
             ],
         ),
     ),
+    # The pool's nodeCount defaults to 1 in the XRD.
+    ComposeCase(
+        name="NebiusSystemPool",
+        reason="A user System pool passes through to the NebiusCluster's spec with its SystemClass's platform and preset.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="Nebius", nebius=v1alpha1.Nebius()),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-cpu-d3",
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="h100-pool",
+                            className="gpu-h100-nebius",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "filesystems.compute.nebius.m.upbound.io",
+                            "gpuclusters.compute.nebius.m.upbound.io",
+                            "clusters.mk8s.nebius.m.upbound.io",
+                            "nodegroups.mk8s.nebius.m.upbound.io",
+                            "networks.vpc.nebius.m.upbound.io",
+                            "subnets.vpc.nebius.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-h100-nebius": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-h100-nebius",
+                            count=8,
+                            memory="81559Mi",
+                            provisioning={
+                                "provider": "Nebius",
+                                "nebius": {
+                                    "platform": "gpu-h100-sxm",
+                                    "preset": "8gpu-128vcpu-1600gb",
+                                    "diskSizeGb": 200,
+                                    "accelerator": {"type": "nvidia-h100", "count": 8},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-cpu-d3": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-cpu-d3",
+                            provisioning={
+                                "provider": "Nebius",
+                                "nebius": {"platform": "cpu-d3", "preset": "8vcpu-32gb"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "h100-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "h100-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 8,
+                                    "capacity": {"memory": {"value": "81559Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-h100-nebius": _input_usage(kind="InferenceClass", name="gpu-h100-nebius"),
+                    "usage-systemclass-sys-cpu-d3": _input_usage(kind="SystemClass", name="sys-cpu-d3"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "filesystems.compute.nebius.m.upbound.io",
+                            "gpuclusters.compute.nebius.m.upbound.io",
+                            "clusters.mk8s.nebius.m.upbound.io",
+                            "nodegroups.mk8s.nebius.m.upbound.io",
+                            "networks.vpc.nebius.m.upbound.io",
+                            "subnets.vpc.nebius.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "nebius-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "NebiusCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "kubernetesVersion": "1.34",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "platform": "cpu-d3",
+                                            "preset": "8vcpu-32gb",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 1,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 3,
+                                        },
+                                        {
+                                            "name": "h100-pool",
+                                            "role": "GPU",
+                                            "platform": "gpu-h100-sxm",
+                                            "preset": "8gpu-128vcpu-1600gb",
+                                            "diskSizeGb": 200,
+                                            "nodeCount": 2,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-h100", "driversPreset": "cuda13.0"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-h100-nebius": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-h100-nebius"
+                    ),
+                    "system-class-sys-cpu-d3": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-cpu-d3"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # Nebius node groups are natively fixed-size when the bounds are
+    # omitted, and minNodeCount floors the node count, as on Civo.
+    ComposeCase(
+        name="NebiusSystemPoolFixed",
+        reason="A System pool without maxNodeCount passes through fixed-size, its minNodeCount folded into the NebiusCluster pool's node count as a floor.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="Nebius", nebius=v1alpha1.Nebius()),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-cpu-d3",
+                            minNodeCount=2,
+                        ),
+                        v1alpha1.NodePool(
+                            name="h100-pool",
+                            className="gpu-h100-nebius",
+                            nodeCount=2,
+                            maxNodeCount=4,
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "filesystems.compute.nebius.m.upbound.io",
+                            "gpuclusters.compute.nebius.m.upbound.io",
+                            "clusters.mk8s.nebius.m.upbound.io",
+                            "nodegroups.mk8s.nebius.m.upbound.io",
+                            "networks.vpc.nebius.m.upbound.io",
+                            "subnets.vpc.nebius.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-h100-nebius": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-h100-nebius",
+                            count=8,
+                            memory="81559Mi",
+                            provisioning={
+                                "provider": "Nebius",
+                                "nebius": {
+                                    "platform": "gpu-h100-sxm",
+                                    "preset": "8gpu-128vcpu-1600gb",
+                                    "diskSizeGb": 200,
+                                    "accelerator": {"type": "nvidia-h100", "count": 8},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-cpu-d3": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-cpu-d3",
+                            provisioning={
+                                "provider": "Nebius",
+                                "nebius": {"platform": "cpu-d3", "preset": "8vcpu-32gb"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "h100-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "h100-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 8,
+                                    "capacity": {"memory": {"value": "81559Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-h100-nebius": _input_usage(kind="InferenceClass", name="gpu-h100-nebius"),
+                    "usage-systemclass-sys-cpu-d3": _input_usage(kind="SystemClass", name="sys-cpu-d3"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "filesystems.compute.nebius.m.upbound.io",
+                            "gpuclusters.compute.nebius.m.upbound.io",
+                            "clusters.mk8s.nebius.m.upbound.io",
+                            "nodegroups.mk8s.nebius.m.upbound.io",
+                            "networks.vpc.nebius.m.upbound.io",
+                            "subnets.vpc.nebius.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "nebius-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "NebiusCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "kubernetesVersion": "1.34",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "platform": "cpu-d3",
+                                            "preset": "8vcpu-32gb",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                        },
+                                        {
+                                            "name": "h100-pool",
+                                            "role": "GPU",
+                                            "platform": "gpu-h100-sxm",
+                                            "preset": "8gpu-128vcpu-1600gb",
+                                            "diskSizeGb": 200,
+                                            "nodeCount": 2,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-h100", "driversPreset": "cuda13.0"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-h100-nebius": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-h100-nebius"
+                    ),
+                    "system-class-sys-cpu-d3": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-cpu-d3"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
     # The fabric is the plain string - Azure has no user-selectable fabric ID.
     # The pool sets minNodeCount to 1, as an AKS GPU pool must, because the AKS
     # autoscaler can't scale a DRA pool up from zero nodes.
@@ -6291,6 +8265,390 @@ COMPOSE_CASES = [
             ],
         ),
     ),
+    # The System pool's nodeCount defaults to 1 in the XRD.
+    ComposeCase(
+        name="AKSSystemPool",
+        reason="A user System pool passes through to the AKSCluster's spec with its SystemClass's VM size.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="AKS", aks=v1alpha1.Aks(location="westeurope")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="syspool",
+                            role="System",
+                            className="sys-d8s-v5",
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="h100pool",
+                            className="gpu-h100-aks",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=4,
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "kubernetesclusters.containerservice.azure.m.upbound.io",
+                            "kubernetesclusternodepools.containerservice.azure.m.upbound.io",
+                            "subnets.network.azure.m.upbound.io",
+                            "virtualnetworks.network.azure.m.upbound.io",
+                            "resourcegroups.azure.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-h100-aks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-h100-aks",
+                            count=8,
+                            memory="81559Mi",
+                            provisioning={
+                                "provider": "AKS",
+                                "aks": {
+                                    "vmSize": "Standard_ND96isr_H100_v5",
+                                    "diskSizeGb": 200,
+                                    "accelerator": {"type": "nvidia-h100", "count": 8},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-d8s-v5": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-d8s-v5",
+                            provisioning={
+                                "provider": "AKS",
+                                "aks": {"vmSize": "Standard_D8s_v5"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "h100pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "h100pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 8,
+                                    "capacity": {"memory": {"value": "81559Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-h100-aks": _input_usage(kind="InferenceClass", name="gpu-h100-aks"),
+                    "usage-systemclass-sys-d8s-v5": _input_usage(kind="SystemClass", name="sys-d8s-v5"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "kubernetesclusters.containerservice.azure.m.upbound.io",
+                            "kubernetesclusternodepools.containerservice.azure.m.upbound.io",
+                            "subnets.network.azure.m.upbound.io",
+                            "virtualnetworks.network.azure.m.upbound.io",
+                            "resourcegroups.azure.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "aks-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "AKSCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "location": "westeurope",
+                                    "kubernetesVersion": "1.34",
+                                    "nodePools": [
+                                        {
+                                            "name": "syspool",
+                                            "role": "System",
+                                            "vmSize": "Standard_D8s_v5",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 1,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 3,
+                                        },
+                                        {
+                                            "name": "h100pool",
+                                            "role": "GPU",
+                                            "vmSize": "Standard_ND96isr_H100_v5",
+                                            "diskSizeGb": 200,
+                                            "nodeCount": 2,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-h100"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-h100-aks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-h100-aks"
+                    ),
+                    "system-class-sys-d8s-v5": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-d8s-v5"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The AKSCluster XRD defaults the autoscaling bounds, so a fixed-size
+    # System pool pins both to its node count, floored by minNodeCount.
+    ComposeCase(
+        name="AKSSystemPoolFixed",
+        reason="A System pool without maxNodeCount is fixed-size, pinning the AKSCluster pool's autoscaling bounds to its minNodeCount-floored node count.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="AKS", aks=v1alpha1.Aks(location="westeurope")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="syspool",
+                            role="System",
+                            className="sys-d8s-v5",
+                            minNodeCount=2,
+                        ),
+                        v1alpha1.NodePool(
+                            name="h100pool",
+                            className="gpu-h100-aks",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=4,
+                        ),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "kubernetesclusters.containerservice.azure.m.upbound.io",
+                            "kubernetesclusternodepools.containerservice.azure.m.upbound.io",
+                            "subnets.network.azure.m.upbound.io",
+                            "virtualnetworks.network.azure.m.upbound.io",
+                            "resourcegroups.azure.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-h100-aks": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-h100-aks",
+                            count=8,
+                            memory="81559Mi",
+                            provisioning={
+                                "provider": "AKS",
+                                "aks": {
+                                    "vmSize": "Standard_ND96isr_H100_v5",
+                                    "diskSizeGb": 200,
+                                    "accelerator": {"type": "nvidia-h100", "count": 8},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-d8s-v5": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-d8s-v5",
+                            provisioning={
+                                "provider": "AKS",
+                                "aks": {"vmSize": "Standard_D8s_v5"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "h100pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "h100pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 8,
+                                    "capacity": {"memory": {"value": "81559Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-h100-aks": _input_usage(kind="InferenceClass", name="gpu-h100-aks"),
+                    "usage-systemclass-sys-d8s-v5": _input_usage(kind="SystemClass", name="sys-d8s-v5"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "kubernetesclusters.containerservice.azure.m.upbound.io",
+                            "kubernetesclusternodepools.containerservice.azure.m.upbound.io",
+                            "subnets.network.azure.m.upbound.io",
+                            "virtualnetworks.network.azure.m.upbound.io",
+                            "resourcegroups.azure.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "aks-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "AKSCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "location": "westeurope",
+                                    "kubernetesVersion": "1.34",
+                                    "nodePools": [
+                                        {
+                                            "name": "syspool",
+                                            "role": "System",
+                                            "vmSize": "Standard_D8s_v5",
+                                            "diskSizeGb": 100,
+                                            "nodeCount": 2,
+                                            "minNodeCount": 2,
+                                            "maxNodeCount": 2,
+                                        },
+                                        {
+                                            "name": "h100pool",
+                                            "role": "GPU",
+                                            "vmSize": "Standard_ND96isr_H100_v5",
+                                            "diskSizeGb": 200,
+                                            "nodeCount": 2,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-h100"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-h100-aks": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-h100-aks"
+                    ),
+                    "system-class-sys-d8s-v5": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-d8s-v5"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
     # A kind is missing while, for example, a provider is still installing.
     # Leaving the policy not ready keeps the composite from reporting ready.
     # Observing the policy with one kind missing, here
@@ -6463,7 +8821,14 @@ COMPOSE_CASES = [
                                 "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
                                 "spec": {
                                     "region": "us-central1",
-                                    "nodePools": [{"name": "system", "role": "System", "machineType": "e2-standard-4"}],
+                                    "nodePools": [
+                                        {
+                                            "name": "system",
+                                            "role": "System",
+                                            "machineType": "e2-standard-4",
+                                            "maxNodeCount": 3,
+                                        },
+                                    ],
                                 },
                                 "status": {
                                     "nodePools": [{"name": "l4-pool", "state": "Ready"}],
@@ -6731,6 +9096,350 @@ COMPOSE_CASES = [
                     "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
                     "class-gpu-l40s-vultr": fnv1.ResourceSelector(
                         api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l40s-vultr"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # The System pool replaces the default compose-vultr-cluster would
+    # otherwise inject, and hosts no GPUs, so status.schedulablePools lists
+    # only the GPU pool. The pool's nodeCount defaults to 1 in the XRD.
+    ComposeCase(
+        name="VultrSystemPool",
+        reason="A user System pool passes through to the VultrCluster's spec with its SystemClass's plan, and status.schedulablePools lists only the GPU pool.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(
+                        source="Vultr", vultr=v1alpha1.Vultr(region="ewr", kubernetesVersion="v1.36.6+1")
+                    ),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-vhp",
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(name="l40s-pool", className="gpu-l40s-vultr", nodeCount=2, maxNodeCount=4),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=["kubernetes.vke.vultr.m.upbound.io", "kubernetesnodepools.vke.vultr.m.upbound.io"]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l40s-vultr": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l40s-vultr",
+                            count=1,
+                            memory="46068Mi",
+                            provisioning={
+                                "provider": "Vultr",
+                                "vultr": {
+                                    "plan": "vcg-l40s-16c-180g-48vram",
+                                    "accelerator": {"type": "nvidia-l40s", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-vhp": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-vhp",
+                            provisioning={
+                                "provider": "Vultr",
+                                "vultr": {"plan": "vhp-8c-16gb-intel"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l40s-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l40s-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "46068Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l40s-vultr": _input_usage(kind="InferenceClass", name="gpu-l40s-vultr"),
+                    "usage-systemclass-sys-vhp": _input_usage(kind="SystemClass", name="sys-vhp"),
+                    "activation": _activation_policy(
+                        activate=["kubernetes.vke.vultr.m.upbound.io", "kubernetesnodepools.vke.vultr.m.upbound.io"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "vultr-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "VultrCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "region": "ewr",
+                                    "kubernetesVersion": "v1.36.6+1",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "plan": "vhp-8c-16gb-intel",
+                                            "nodeCount": 1,
+                                            "minNodeCount": 1,
+                                            "maxNodeCount": 3,
+                                        },
+                                        {
+                                            "name": "l40s-pool",
+                                            "role": "GPU",
+                                            "plan": "vcg-l40s-16c-180g-48vram",
+                                            "nodeCount": 2,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-l40s"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l40s-vultr": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l40s-vultr"
+                    ),
+                    "system-class-sys-vhp": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-vhp"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
+    # Vultr node pools are natively fixed-size when the bounds are omitted,
+    # and minNodeCount floors the node count, as on Civo.
+    ComposeCase(
+        name="VultrSystemPoolFixed",
+        reason="A System pool without maxNodeCount passes through fixed-size, its minNodeCount folded into the VultrCluster pool's node count as a floor.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(
+                        source="Vultr", vultr=v1alpha1.Vultr(region="ewr", kubernetesVersion="v1.36.6+1")
+                    ),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-vhp",
+                            minNodeCount=2,
+                        ),
+                        v1alpha1.NodePool(name="l40s-pool", className="gpu-l40s-vultr", nodeCount=2, maxNodeCount=4),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=["kubernetes.vke.vultr.m.upbound.io", "kubernetesnodepools.vke.vultr.m.upbound.io"]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l40s-vultr": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l40s-vultr",
+                            count=1,
+                            memory="46068Mi",
+                            provisioning={
+                                "provider": "Vultr",
+                                "vultr": {
+                                    "plan": "vcg-l40s-16c-180g-48vram",
+                                    "accelerator": {"type": "nvidia-l40s", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-vhp": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-vhp",
+                            provisioning={
+                                "provider": "Vultr",
+                                "vultr": {"plan": "vhp-8c-16gb-intel"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l40s-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l40s-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "46068Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l40s-vultr": _input_usage(kind="InferenceClass", name="gpu-l40s-vultr"),
+                    "usage-systemclass-sys-vhp": _input_usage(kind="SystemClass", name="sys-vhp"),
+                    "activation": _activation_policy(
+                        activate=["kubernetes.vke.vultr.m.upbound.io", "kubernetesnodepools.vke.vultr.m.upbound.io"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "vultr-cluster": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "infrastructure.modelplane.ai/v1alpha1",
+                                "kind": "VultrCluster",
+                                "metadata": {"name": "test-cluster", "namespace": "modelplane-system"},
+                                "spec": {
+                                    "region": "ewr",
+                                    "kubernetesVersion": "v1.36.6+1",
+                                    "nodePools": [
+                                        {
+                                            "name": "sys-pool",
+                                            "role": "System",
+                                            "plan": "vhp-8c-16gb-intel",
+                                            "nodeCount": 2,
+                                        },
+                                        {
+                                            "name": "l40s-pool",
+                                            "role": "GPU",
+                                            "plan": "vcg-l40s-16c-180g-48vram",
+                                            "nodeCount": 2,
+                                            "maxNodeCount": 4,
+                                            "gpu": {"acceleratorType": "nvidia-l40s"},
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l40s-vultr": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l40s-vultr"
+                    ),
+                    "system-class-sys-vhp": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-vhp"
                     ),
                 },
             ),
@@ -9326,6 +12035,179 @@ COMPOSE_CASES = [
             ],
         ),
     ),
+    # The System pool replaces the default compose-civo-cluster would otherwise
+    # inject, and hosts no GPUs, so status.schedulablePools lists only the GPU
+    # pool.
+    # Civo System pools are fixed-size (the XRD rejects maxNodeCount on them),
+    # so minNodeCount only floors the node count the CivoCluster carries, and
+    # neither bound passes through.
+    ComposeCase(
+        name="CivoSystemPool",
+        reason="A user System pool passes through to the CivoCluster's spec as a fixed-size pool sized by its SystemClass, and status.schedulablePools lists only the GPU pool.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="Civo", civo=v1alpha1.Civo(region="LON1")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-g4p-medium",
+                            minNodeCount=1,
+                        ),
+                        v1alpha1.NodePool(name="l40s-pool", className="gpu-l40s-civo", nodeCount=2, maxNodeCount=4),
+                    ],
+                ),
+                resources={
+                    "activation": _observed_activation_policy(
+                        activated=[
+                            "clusters.kubernetes.civo.m.upbound.io",
+                            "nodepools.kubernetes.civo.m.upbound.io",
+                            "networks.vpc.civo.m.upbound.io",
+                            "firewalls.vpc.civo.m.upbound.io",
+                        ]
+                    ),
+                },
+            ),
+            required_resources={
+                "class-gpu-l40s-civo": fnv1.Resources(
+                    items=[
+                        _inference_class(
+                            name="gpu-l40s-civo",
+                            count=1,
+                            memory="46068Mi",
+                            provisioning={
+                                "provider": "Civo",
+                                "civo": {
+                                    "size": "an.g1.l40s.kube.x1",
+                                    "accelerator": {"type": "nvidia-l40s", "count": 1},
+                                },
+                            },
+                        ),
+                    ],
+                ),
+                "system-class-sys-g4p-medium": fnv1.Resources(
+                    items=[
+                        _system_class(
+                            name="sys-g4p-medium",
+                            provisioning={
+                                "provider": "Civo",
+                                "civo": {"size": "g4p.kube.medium"},
+                            },
+                        ),
+                    ],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_inference_cluster(
+                    node_pools=[
+                        {"name": "l40s-pool", "state": "Pending"},
+                    ],
+                    schedulable_pools=[
+                        {
+                            "name": "l40s-pool",
+                            "nodes": 4,
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "claim": "DRA",
+                                    "driver": "gpu.nvidia.com",
+                                    "deviceClassName": "gpu.nvidia.com",
+                                    "count": 1,
+                                    "capacity": {"memory": {"value": "46068Mi"}},
+                                },
+                            ],
+                        },
+                    ],
+                    cache=None,
+                    gateway=None,
+                ),
+                resources={
+                    "usage-inferenceclass-gpu-l40s-civo": _input_usage(kind="InferenceClass", name="gpu-l40s-civo"),
+                    "usage-systemclass-sys-g4p-medium": _input_usage(kind="SystemClass", name="sys-g4p-medium"),
+                    "activation": _activation_policy(
+                        activate=[
+                            "clusters.kubernetes.civo.m.upbound.io",
+                            "nodepools.kubernetes.civo.m.upbound.io",
+                            "networks.vpc.civo.m.upbound.io",
+                            "firewalls.vpc.civo.m.upbound.io",
+                        ],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "civo-cluster": _civo_cluster(
+                        node_pools=[
+                            {
+                                "name": "sys-pool",
+                                "role": "System",
+                                "size": "g4p.kube.medium",
+                                "nodeCount": 1,
+                            },
+                            {
+                                "name": "l40s-pool",
+                                "role": "GPU",
+                                "size": "an.g1.l40s.kube.x1",
+                                "nodeCount": 2,
+                                "maxNodeCount": 4,
+                                "gpu": {"acceleratorType": "nvidia-l40s"},
+                            },
+                        ],
+                        credentials=None,
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "class-gpu-l40s-civo": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="InferenceClass", match_name="gpu-l40s-civo"
+                    ),
+                    "system-class-sys-g4p-medium": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-g4p-medium"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
+                ),
+            ],
+        ),
+    ),
     # The deletion guard cases, ReplicasRoutesAndCaches through ClassUnresolved,
     # observe an existing cluster along with whatever uses it.
     #
@@ -10135,6 +13017,84 @@ COMPOSE_CASES = [
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="Pending",
                     message="Waiting for Accepted",
+                ),
+            ],
+        ),
+    ),
+    # A missing SystemClass fails the reconcile the same way a missing
+    # InferenceClass does, so an existing cluster XR isn't deleted for being
+    # missing from desired state.
+    ComposeCase(
+        name="SystemClassUnresolved",
+        reason="With its System pool's class unresolved, the function fails the reconcile, reporting the missing SystemClass on Accepted.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_inference_cluster(
+                    cluster=v1alpha1.Cluster(source="EKS", eks=v1alpha1.Eks(region="us-west-2")),
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys-pool",
+                            role="System",
+                            className="sys-m6i-2xlarge",
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                    ],
+                ),
+            ),
+            required_resources={
+                # Crossplane fetched the class, and it doesn't exist.
+                "system-class-sys-m6i-2xlarge": fnv1.Resources(),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(),
+            results=[fnv1.Result(severity=fnv1.SEVERITY_FATAL, message="Waiting for SystemClasses: sys-m6i-2xlarge")],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "model-replicas": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelReplica",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-routes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="ModelRoute",
+                        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/cluster": "test-cluster"}),
+                    ),
+                    "model-caches": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelCache"),
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "system-class-sys-m6i-2xlarge": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="SystemClass", match_name="sys-m6i-2xlarge"
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="Accepted",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForClasses",
+                    message="Waiting for SystemClasses: sys-m6i-2xlarge",
+                ),
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for Accepted",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+                fnv1.Condition(
+                    type="ServingStackReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for NodePoolsReady",
                 ),
             ],
         ),

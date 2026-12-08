@@ -1,0 +1,154 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: systemclasses.modelplane.ai
+spec:
+  group: modelplane.ai
+  names:
+    categories: [crossplane, modelplane, platform]
+    kind: SystemClass
+    plural: systemclasses
+    shortNames: [scl]
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [provisioning]
+            x-kubernetes-validations:
+            - rule: "self.provisioning == oldSelf.provisioning"
+              message: >-
+                provisioning is immutable; create a new SystemClass instead.
+                On GKE, AKS and Nebius, point the pool's className at it. On
+                EKS, declare a new System pool for it, because a node
+                group's instance type and disk size are create-only. On
+                Vultr and Civo, recreate the cluster, because the inline
+                pool is create-only.
+            properties:
+              description:
+                type: string
+                description: >-
+                  Human-readable description of the class.
+              provisioning:
+                type: object
+                description: >-
+                  How to provision a System node pool of this class. Unlike
+                  an InferenceClass, provisioning is required: System pools
+                  only exist on clusters Modelplane provisions, so a class
+                  without it would describe nothing.
+                required: [provider]
+                x-kubernetes-validations:
+                - rule: "self.provider != 'GKE' || has(self.gke)"
+                  message: spec.provisioning.gke is required when spec.provisioning.provider is GKE.
+                - rule: "self.provider != 'EKS' || has(self.eks)"
+                  message: spec.provisioning.eks is required when spec.provisioning.provider is EKS.
+                - rule: "self.provider != 'AKS' || has(self.aks)"
+                  message: spec.provisioning.aks is required when spec.provisioning.provider is AKS.
+                - rule: "self.provider != 'Nebius' || has(self.nebius)"
+                  message: spec.provisioning.nebius is required when spec.provisioning.provider is Nebius.
+                - rule: "self.provider != 'Vultr' || has(self.vultr)"
+                  message: spec.provisioning.vultr is required when spec.provisioning.provider is Vultr.
+                - rule: "self.provider != 'Civo' || has(self.civo)"
+                  message: spec.provisioning.civo is required when spec.provisioning.provider is Civo.
+                properties:
+                  provider:
+                    type: string
+                    enum: [GKE, EKS, AKS, Nebius, Vultr, Civo]
+                  gke:
+                    type: object
+                    required: [machineType]
+                    properties:
+                      machineType:
+                        type: string
+                        description: >-
+                          GCE machine type (e.g. e2-standard-4).
+                        minLength: 1
+                        maxLength: 63
+                      diskSizeGb:
+                        type: integer
+                        default: 100
+                        minimum: 10
+                  eks:
+                    type: object
+                    required: [instanceType]
+                    properties:
+                      instanceType:
+                        type: string
+                        description: >-
+                          EC2 instance type (e.g. m6i.xlarge).
+                        minLength: 1
+                        maxLength: 63
+                      diskSizeGb:
+                        type: integer
+                        default: 100
+                        minimum: 10
+                  aks:
+                    type: object
+                    required: [vmSize]
+                    properties:
+                      vmSize:
+                        type: string
+                        description: >-
+                          Azure VM size (e.g. Standard_D4s_v5).
+                        minLength: 1
+                        maxLength: 63
+                      diskSizeGb:
+                        type: integer
+                        default: 100
+                        minimum: 10
+                  nebius:
+                    type: object
+                    required: [platform, preset]
+                    properties:
+                      platform:
+                        type: string
+                        description: >-
+                          Nebius compute platform (e.g. cpu-d3).
+                        minLength: 1
+                        maxLength: 63
+                      preset:
+                        type: string
+                        description: >-
+                          Resource preset within the platform (e.g.
+                          4vcpu-16gb). Determines the vCPU and memory shape
+                          of each node.
+                        minLength: 1
+                        maxLength: 63
+                      diskSizeGb:
+                        type: integer
+                        default: 100
+                        minimum: 10
+                  vultr:
+                    type: object
+                    required: [plan]
+                    properties:
+                      plan:
+                        type: string
+                        description: >-
+                          Vultr plan ID (e.g. vhp-8c-16gb-intel).
+                        minLength: 1
+                        maxLength: 63
+                  civo:
+                    type: object
+                    required: [size]
+                    properties:
+                      size:
+                        type: string
+                        description: >-
+                          Civo Kubernetes size ID (e.g. g4p.kube.small).
+                        minLength: 1
+                        maxLength: 63
+          status:
+            type: object
+            properties:
+              conditions:
+                type: array
+                items:
+                  type: object

@@ -59,6 +59,7 @@
         "compose-inference-class"
         "compose-inference-cluster"
         "compose-inference-gateway"
+        "compose-system-class"
         "compose-metric-mapping"
         "compose-telemetry-destination"
         "compose-nebius-cluster"

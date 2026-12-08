@@ -13,6 +13,8 @@ required-resources
 provider-kubernetes
 InferenceClass
 InferenceCluster
+SystemClass
+SystemClasses
 InferenceClusters
 InferenceGateway
 InferencePool
@@ -379,6 +381,7 @@ cold-start
 comma-separated
 command-line
 coordinator-only
+create-only
 cross-reference
 cross-resource
 day-two
@@ -645,6 +648,8 @@ required-resources
 provider-kubernetes
 InferenceClass
 InferenceCluster
+SystemClass
+SystemClasses
 InferenceClusters
 InferenceGateway
 InferencePool
@@ -1007,6 +1012,7 @@ cold-start
 comma-separated
 command-line
 coordinator-only
+create-only
 cross-reference
 cross-resource
 day-two

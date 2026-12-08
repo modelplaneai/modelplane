@@ -26,6 +26,7 @@ members = [
     "compose-model-service",
     "compose-nebius-cluster",
     "compose-serving-stack",
+    "compose-system-class",
     "compose-telemetry-destination",
     "compose-upcloud-cluster",
     "compose-usages",
@@ -620,6 +621,25 @@ requires-dist = [
     { name = "crossplane-models", editable = "schemas/python" },
     { name = "grpcio", specifier = ">=1.73.1" },
     { name = "pyyaml", specifier = ">=6.0" },
+]
+
+[[package]]
+name = "compose-system-class"
+version = "0.0.0"
+source = { editable = "functions/compose-system-class" }
+dependencies = [
+    { name = "click" },
+    { name = "crossplane-function-sdk-python" },
+    { name = "crossplane-models" },
+    { name = "grpcio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "click", specifier = ">=8.1.0" },
+    { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
+    { name = "crossplane-models", editable = "schemas/python" },
+    { name = "grpcio", specifier = ">=1.73.1" },
 ]
 
 [[package]]

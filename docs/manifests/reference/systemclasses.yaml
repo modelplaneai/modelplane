@@ -1,0 +1,11 @@
+apiVersion: modelplane.ai/v1alpha1
+kind: SystemClass
+metadata:
+  name: eks-m6i-2xlarge
+spec:
+  description: "EKS m6i.2xlarge system nodes"
+  provisioning:
+    provider: EKS
+    eks:
+      instanceType: m6i.2xlarge
+      diskSizeGb: 200
