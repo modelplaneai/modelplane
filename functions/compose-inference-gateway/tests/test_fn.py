@@ -39,8 +39,15 @@ class Case:
     want: fnv1.RunFunctionResponse
 
 
-def _xr(*, name: str, tls: bool, caller_secret_labels: dict[str, str] | None, auth_header: str | None) -> fnv1.Resource:
-    """The XR on gw-eu, with TLS from eu-tls-0 if tls, API-key auth by Secrets matching caller_secret_labels unless None, and the caller key read from auth_header when set."""
+def _xr(
+    *,
+    name: str,
+    tls: bool,
+    caller_secret_labels: dict[str, str] | None,
+    auth_header: str | None,
+    proxy: v1alpha1.Proxy | None = None,
+) -> fnv1.Resource:
+    """The XR on gw-eu, with TLS from eu-tls-0 if tls, API-key auth by Secrets matching caller_secret_labels unless None, the caller key read from auth_header when set, and proxy shutdown/rollout settings unless None."""
     tls_spec = v1alpha1.Tls(certificateRefs=[v1alpha1.CertificateRef(name="eu-tls-0")]) if tls else None
     auth = None
     if caller_secret_labels is not None:
@@ -57,7 +64,7 @@ def _xr(*, name: str, tls: bool, caller_secret_labels: dict[str, str] | None, au
                 apiVersion="modelplane.ai/v1alpha1",
                 kind="InferenceGateway",
                 metadata=metav1.ObjectMeta(name=name),
-                spec=v1alpha1.Spec(clusterName="gw-eu", tls=tls_spec, auth=auth),
+                spec=v1alpha1.Spec(clusterName="gw-eu", tls=tls_spec, auth=auth, proxy=proxy),
             ).model_dump(exclude_none=True, mode="json", by_alias=True)
         )
     )
@@ -230,15 +237,38 @@ def _observed_envoy_deployment(*, ready: bool) -> fnv1.Resource:
 # composed at all.
 
 
-def _envoy_proxy(*, lb_config: str | None) -> fnv1.Resource:
+def _envoy_proxy(
+    *, lb_config: str | None, drain_timeout: str = "300s", grace_period: int | None = None, strategy: dict | None = None
+) -> fnv1.Resource:
     """The composed EnvoyProxy, configuring the gateway's proxy pods and its usage-record access log.
 
     The Service name is pinned on every cloud; lb_config is UpCloud's load
-    balancer config annotation value, absent elsewhere.
+    balancer config annotation value, absent elsewhere. The deployment patch
+    carries ndots:1, and the termination grace period matching a drainTimeout
+    the XR set (which the default XR doesn't: Envoy Gateway derives the same
+    grace period itself).
     """
     envoy_service: dict = {"name": "inference-gateway"}
     if lb_config is not None:
         envoy_service["annotations"] = {"service.beta.kubernetes.io/upcloud-load-balancer-config": lb_config}
+    patch: dict = {
+        "spec": {
+            "template": {
+                "spec": {
+                    "dnsConfig": {"options": [{"name": "ndots", "value": "1"}]},
+                }
+            }
+        }
+    }
+    if grace_period is not None:
+        patch["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = grace_period
+    deployment: dict = {
+        "name": "envoy-modelplane-system-inference-gateway",
+        "replicas": 2,
+        "patch": {"type": "StrategicMerge", "value": patch},
+    }
+    if strategy is not None:
+        deployment["strategy"] = strategy
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
@@ -269,22 +299,7 @@ def _envoy_proxy(*, lb_config: str | None) -> fnv1.Resource:
                                     "kubernetes": {
                                         "envoyService": envoy_service,
                                         "envoyDeployment": {
-                                            "name": "envoy-modelplane-system-inference-gateway",
-                                            "replicas": 2,
-                                            "patch": {
-                                                "type": "StrategicMerge",
-                                                "value": {
-                                                    "spec": {
-                                                        "template": {
-                                                            "spec": {
-                                                                "dnsConfig": {
-                                                                    "options": [{"name": "ndots", "value": "1"}]
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                            },
+                                            **deployment,
                                             "pod": {
                                                 "topologySpreadConstraints": [
                                                     {
@@ -318,7 +333,7 @@ def _envoy_proxy(*, lb_config: str | None) -> fnv1.Resource:
                                 # A stopping pod drains for as long as a request
                                 # may run by default, so a restart doesn't cut
                                 # off streams in flight.
-                                "shutdown": {"drainTimeout": "300s"},
+                                "shutdown": {"drainTimeout": drain_timeout},
                                 "telemetry": {
                                     "accessLog": {
                                         "settings": [
@@ -1269,6 +1284,76 @@ COMPOSE_CASES = [
                 composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
                 resources={
                     "envoy-proxy": _envoy_proxy(lb_config=None),
+                    "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
+                    "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
+                    "client-selfsigned-issuer": _client_selfsigned_issuer(),
+                    "client-ca-certificate": _client_ca_certificate(common_name="Modelplane InferenceGateway CA eu"),
+                    "client-ca-issuer": _client_ca_issuer(),
+                    "client-ca-bundle": _client_ca_bundle(),
+                    "client-ca-configmap": _client_ca_configmap(),
+                    "failover-policy": _failover_policy(),
+                    "client-traffic-policy": _client_traffic_policy(),
+                    "healthz-filter": _healthz_filter(),
+                    "healthz-route": _healthz_route(),
+                    "ai-gateway-anchor": _ai_gateway_anchor(https=False, ready=fnv1.READY_UNSPECIFIED),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_NORMAL, message="Waiting for the Gateway on cluster gw-eu to be programmed"
+                )
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "gateways": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceGateway"),
+                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
+                }
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="GatewayReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForGateway",
+                    message="Waiting for the Gateway on cluster gw-eu to be programmed",
+                )
+            ],
+        ),
+    ),
+    # A gateway raised to match streams ModelServices allow to run longer.
+    Case(
+        name="ProxyDrainAndRollout",
+        reason=(
+            "A gateway whose proxy is set to drain an hour, with a surge-only rollout, composes the EnvoyProxy "
+            "with that drain timeout, a termination grace period five minutes past it, and the strategy's "
+            "maxSurge, leaving maxUnavailable to Envoy Gateway's default."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    name="eu",
+                    tls=False,
+                    caller_secret_labels=None,
+                    auth_header=None,
+                    proxy=v1alpha1.Proxy(drainTimeout="1h", maxSurge="1", maxUnavailable="0"),
+                )
+            ),
+            required_resources={
+                "clusters": fnv1.Resources(items=[_cluster(provider_config_ref=True, source="Existing")]),
+                "gateways": fnv1.Resources(items=[_inference_gateway(name="eu", address=None)]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(status={}, ready=fnv1.READY_FALSE),
+                resources={
+                    "envoy-proxy": _envoy_proxy(
+                        lb_config=None,
+                        drain_timeout="1h",
+                        grace_period=3900,
+                        strategy={"type": "RollingUpdate", "maxSurge": "1", "maxUnavailable": "0"},
+                    ),
                     "envoy-deployment": _envoy_deployment(ready=fnv1.READY_UNSPECIFIED),
                     "gateway": _gateway(https=False, ready=fnv1.READY_UNSPECIFIED),
                     "client-selfsigned-issuer": _client_selfsigned_issuer(),
