@@ -607,8 +607,17 @@ def _nodegroup_system(*, cred_kind: str, cred_name: str, ready: fnv1.Ready) -> f
     )
 
 
-def _nodegroup_gpu(*, cred_kind: str, cred_name: str, ready: fnv1.Ready) -> fnv1.Resource:
-    """The composed gpu-l4 node group, which needs no launch template."""
+def _nodegroup_gpu(
+    *, cred_kind: str, cred_name: str, ready: fnv1.Ready, min_size: int, desired_size: int | None
+) -> fnv1.Resource:
+    """The composed gpu-l4 node group, which needs no launch template.
+
+    desired_size is set only when the function moves the node group's desired
+    size into a new min/max range.
+    """
+    scaling_config = {"minSize": min_size, "maxSize": 4}
+    if desired_size is not None:
+        scaling_config["desiredSize"] = desired_size
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
@@ -632,7 +641,7 @@ def _nodegroup_gpu(*, cred_kind: str, cred_name: str, ready: fnv1.Ready) -> fnv1
                             {"name": "test-cluster-private-subnet-us-west-2a-6a89f"},
                             {"name": "test-cluster-private-subnet-us-west-2b-b7832"},
                         ],
-                        "scalingConfig": {"minSize": 0, "maxSize": 4},
+                        "scalingConfig": scaling_config,
                         "labels": {
                             "modelplane.ai/gpu": "nvidia-l4",
                             "modelplane.ai/pool": "gpu-l4",
@@ -1172,6 +1181,45 @@ def _observed_resource(*, ready: bool) -> fnv1.Resource:
     )
 
 
+def _observed_nodegroup(*, ready: bool, desired_size: int | None, update_error: str | None) -> fnv1.Resource:
+    """An observed NodeGroup, Ready or not, reporting desired_size as its current desired size if given.
+
+    With update_error, its last update failed with that error.
+    """
+    status: dict = {
+        "conditions": [
+            {
+                "type": "Ready",
+                "status": "True" if ready else "False",
+                "reason": "Available" if ready else "Creating",
+                "lastTransitionTime": "2024-01-01T00:00:00Z",
+            },
+        ],
+    }
+    if update_error is not None:
+        status["conditions"].append(
+            {
+                "type": "LastAsyncOperation",
+                "status": "False",
+                "reason": "ApplyFailure",
+                "message": update_error,
+                "lastTransitionTime": "2024-01-01T00:00:00Z",
+            }
+        )
+    if desired_size is not None:
+        status["atProvider"] = {"scalingConfig": {"desiredSize": desired_size}}
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "eks.aws.m.upbound.io/v1beta1",
+                "kind": "NodeGroup",
+                "spec": {"forProvider": {"region": "us-west-2"}},
+                "status": status,
+            }
+        ),
+    )
+
+
 def _observed_efs_filesystem(*, ready: bool) -> fnv1.Resource:
     """The observed EFS FileSystem, whose external name is the id the StorageClass pins to."""
     return fnv1.Resource(
@@ -1443,7 +1491,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni",
@@ -2025,7 +2077,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni",
@@ -4013,7 +4069,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni",
@@ -4304,7 +4364,11 @@ COMPOSE_CASES = [
                         cred_kind="ProviderConfig", cred_name="my-aws-account", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ProviderConfig", cred_name="my-aws-account", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ProviderConfig",
+                        cred_name="my-aws-account",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni",
@@ -4484,7 +4548,7 @@ COMPOSE_CASES = [
                     "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
                     "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
                     "release-cluster-autoscaler": _observed_resource(ready=True),
-                    "nodegroup-gpu-l4": _observed_resource(ready=False),
+                    "nodegroup-gpu-l4": _observed_nodegroup(ready=False, desired_size=None, update_error=None),
                 },
             ),
         ),
@@ -4623,7 +4687,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
@@ -4792,7 +4860,7 @@ COMPOSE_CASES = [
                     "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
                     "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
                     "release-cluster-autoscaler": _observed_resource(ready=True),
-                    "nodegroup-gpu-l4": _observed_resource(ready=True),
+                    "nodegroup-gpu-l4": _observed_nodegroup(ready=True, desired_size=None, update_error=None),
                 },
             ),
         ),
@@ -4931,7 +4999,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
@@ -5099,8 +5171,25 @@ COMPOSE_CASES = [
                     "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
                     "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
                     "release-cluster-autoscaler": _observed_resource(ready=True),
-                    "nodegroup-gpu-l4": _observed_failed(
-                        message="async create failed: waiting for EKS Node Group (test-cluster:gpu-l4) create: unexpected state CREATE_FAILED, AsgInstanceLaunchFailures: InsufficientInstanceCapacity"
+                    "nodegroup-gpu-l4": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "eks.aws.m.upbound.io/v1beta1",
+                                "kind": "NodeGroup",
+                                "spec": {"forProvider": {"region": "us-west-2"}},
+                                "status": {
+                                    "conditions": [
+                                        {
+                                            "type": "LastAsyncOperation",
+                                            "status": "False",
+                                            "reason": "AsyncCreateFailure",
+                                            "message": "async create failed: waiting for EKS Node Group (test-cluster:gpu-l4) create: unexpected state CREATE_FAILED, AsgInstanceLaunchFailures: InsufficientInstanceCapacity",
+                                            "lastTransitionTime": "2024-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        ),
                     ),
                 },
             ),
@@ -5248,7 +5337,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
@@ -5424,7 +5517,7 @@ COMPOSE_CASES = [
                     "launch-template-gpu-h200": _observed_failed(
                         message="async create failed: creating EC2 Launch Template (test-cluster-gpu-h200): operation error EC2: CreateLaunchTemplate, InvalidCapacityReservationId.NotFound"
                     ),
-                    "nodegroup-gpu-h200": _observed_resource(ready=False),
+                    "nodegroup-gpu-h200": _observed_nodegroup(ready=False, desired_size=None, update_error=None),
                 },
             ),
         ),
@@ -5805,7 +5898,7 @@ COMPOSE_CASES = [
                     "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
                     "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
                     "release-cluster-autoscaler": _observed_resource(ready=True),
-                    "nodegroup-gpu-l4": _observed_resource(ready=False),
+                    "nodegroup-gpu-l4": _observed_nodegroup(ready=False, desired_size=None, update_error=None),
                 },
             ),
         ),
@@ -5944,7 +6037,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
@@ -6047,7 +6144,7 @@ COMPOSE_CASES = [
     ),
     Case(
         name="ClusterUnreadyPoolReady",
-        reason="With the coredns addon unready and the gpu-l4 node group Ready, ClusterReady is Provisioning and NodePoolsReady reports gpu-l4's own state, Available, rather than Pending.",
+        reason="With the coredns addon unready and the gpu-l4 node group Ready, ClusterReady is Provisioning and NodePoolsReady reports gpu-l4's own state, Available, rather than Pending, and its desired size of 2, inside the pool's range, stays out of forProvider for the autoscaler.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_xr(
@@ -6114,7 +6211,7 @@ COMPOSE_CASES = [
                     "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
                     "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
                     "release-cluster-autoscaler": _observed_resource(ready=True),
-                    "nodegroup-gpu-l4": _observed_resource(ready=True),
+                    "nodegroup-gpu-l4": _observed_nodegroup(ready=True, desired_size=2, update_error=None),
                 },
             ),
         ),
@@ -6253,7 +6350,11 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodegroup-gpu-l4": _nodegroup_gpu(
-                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                        min_size=0,
+                        desired_size=None,
                     ),
                     "addon-vpc-cni": _addon(
                         name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
@@ -6352,6 +6453,977 @@ COMPOSE_CASES = [
                     type="NodePoolsReady",
                     status=fnv1.STATUS_CONDITION_TRUE,
                     reason="Available",
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="PoolMinimumRaised",
+        reason="With the gpu-l4 pool's minNodeCount raised to 1 above the node group's desired size of 0, the node group's desiredSize rises to 1, because EKS rejects a minimum above the desired size.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    credentials=None,
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="gpu-l4",
+                            role="GPU",
+                            instanceType="g6.xlarge",
+                            nodeCount=1,
+                            minNodeCount=1,
+                            maxNodeCount=4,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-l4"),
+                            zones=[v1alpha1.Zone("us-west-2a"), v1alpha1.Zone("us-west-2b")],
+                        ),
+                    ],
+                ),
+                resources={
+                    "vpc": _observed_resource(ready=True),
+                    "subnet-0": _observed_resource(ready=True),
+                    "subnet-1": _observed_resource(ready=True),
+                    "subnet-2": _observed_resource(ready=True),
+                    "private-subnet-0": _observed_resource(ready=True),
+                    "private-subnet-1": _observed_resource(ready=True),
+                    "private-subnet-2": _observed_resource(ready=True),
+                    "internet-gateway": _observed_resource(ready=True),
+                    "nat-eip": _observed_resource(ready=True),
+                    "nat-gateway": _observed_resource(ready=True),
+                    "route-table": _observed_resource(ready=True),
+                    "route-default": _observed_resource(ready=True),
+                    "private-route-table": _observed_resource(ready=True),
+                    "private-route-default": _observed_resource(ready=True),
+                    "route-table-association-0": _observed_resource(ready=True),
+                    "route-table-association-1": _observed_resource(ready=True),
+                    "route-table-association-2": _observed_resource(ready=True),
+                    "private-route-table-association-0": _observed_resource(ready=True),
+                    "private-route-table-association-1": _observed_resource(ready=True),
+                    "private-route-table-association-2": _observed_resource(ready=True),
+                    "iam-role-cluster": _observed_resource(ready=True),
+                    "iam-attach-cluster-policy": _observed_resource(ready=True),
+                    "iam-role-node": _observed_resource(ready=True),
+                    "iam-attach-node-worker": _observed_resource(ready=True),
+                    "iam-attach-node-cni": _observed_resource(ready=True),
+                    "iam-attach-node-ecr": _observed_resource(ready=True),
+                    "cluster": _observed_eks_cluster(cluster_security_group_id=None, ready_condition=True),
+                    "cluster-auth": _observed_resource(ready=True),
+                    "nodegroup-system": _observed_resource(ready=True),
+                    "addon-vpc-cni": _observed_resource(ready=True),
+                    "addon-kube-proxy": _observed_resource(ready=True),
+                    "addon-coredns": _observed_resource(ready=False),
+                    "efs-filesystem": _observed_efs_filesystem(ready=True),
+                    "efs-security-group": _observed_resource(ready=True),
+                    "efs-security-group-ingress": _observed_resource(ready=True),
+                    "efs-mount-target-0": _observed_resource(ready=True),
+                    "efs-mount-target-1": _observed_resource(ready=True),
+                    "efs-mount-target-2": _observed_resource(ready=True),
+                    "iam-role-efs-csi": _observed_resource(ready=True),
+                    "iam-attach-efs-csi": _observed_resource(ready=True),
+                    "addon-eks-pod-identity-agent": _observed_resource(ready=True),
+                    "pod-identity-efs-csi": _observed_resource(ready=True),
+                    "addon-aws-efs-csi-driver": _observed_resource(ready=True),
+                    "iam-policy-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-role-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
+                    "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
+                    "release-cluster-autoscaler": _observed_resource(ready=True),
+                    "nodegroup-gpu-l4": _observed_nodegroup(
+                        ready=True,
+                        desired_size=0,
+                        update_error="InvalidParameterException: Minimum capacity 1 can't be greater than desired size 0",
+                    ),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(
+                    node_pools=[
+                        {
+                            "name": "gpu-l4",
+                            "state": "Failed",
+                            "message": "nodegroup-gpu-l4: InvalidParameterException: Minimum capacity 1 can't be greater than desired size 0",
+                        }
+                    ]
+                ),
+                resources={
+                    "vpc": _vpc(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "subnet-0": _subnet(
+                        name="test-cluster-subnet-us-west-2a-952dc",
+                        az="us-west-2a",
+                        cidr="10.0.0.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-1": _subnet(
+                        name="test-cluster-subnet-us-west-2b-2b80f",
+                        az="us-west-2b",
+                        cidr="10.0.16.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-2": _subnet(
+                        name="test-cluster-subnet-us-west-2c-03273",
+                        az="us-west-2c",
+                        cidr="10.0.32.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-0": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        az="us-west-2a",
+                        cidr="10.0.48.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-1": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2b-b7832",
+                        az="us-west-2b",
+                        cidr="10.0.64.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-2": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        az="us-west-2c",
+                        cidr="10.0.80.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "internet-gateway": _internet_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nat-eip": _nat_eip(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "nat-gateway": _nat_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table": _route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-default": _route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table": _private_route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-default": _private_route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-0": _route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-1": _route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-2": _route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-0": _private_route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-1": _private_route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-2": _private_route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster": _cluster_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-cluster-policy": _role_policy_attachment(
+                        role="cluster",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-node": _node_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-node-worker": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-cni": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-ecr": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "cluster": _eks_cluster(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "cluster-auth": _cluster_auth(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-system": _nodegroup_system(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-gpu-l4": _nodegroup_gpu(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                        min_size=1,
+                        desired_size=1,
+                    ),
+                    "addon-vpc-cni": _addon(
+                        name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-kube-proxy": _addon(
+                        name="kube-proxy", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-coredns": _addon(
+                        name="coredns",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "efs-filesystem": _efs_filesystem(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group": _efs_security_group(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group-ingress": _efs_security_group_ingress(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-mount-target-0": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-1": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2b-b7832",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-2": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-efs-csi": _pod_identity_role(
+                        role="efs-csi", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-efs-csi": _role_policy_attachment(
+                        role="efs-csi",
+                        arn="arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "addon-eks-pod-identity-agent": _addon(
+                        name="eks-pod-identity-agent",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "pod-identity-efs-csi": _pod_identity_association(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-aws-efs-csi-driver": _addon(
+                        name="aws-efs-csi-driver",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-policy-cluster-autoscaler": _autoscaler_policy(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster-autoscaler": _pod_identity_role(
+                        role="cluster-autoscaler",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-cluster-autoscaler": _autoscaler_attachment(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "pod-identity-cluster-autoscaler": _autoscaler_pod_identity(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "storage-class-rwx-efs": _storage_class_rwx_efs(),
+                    "release-cluster-autoscaler": _autoscaler_release(ready=fnv1.READY_TRUE),
+                    "provider-config-kubernetes": _provider_config(api_version="kubernetes.m.crossplane.io/v1alpha1"),
+                    "provider-config-helm": _provider_config(api_version="helm.m.crossplane.io/v1beta1"),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="50 of 51 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Failed",
+                    message="1 of 1 node pools failed: gpu-l4",
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="PoolMinimumStaleSize",
+        reason="With the gpu-l4 pool's minNodeCount raised to 1 above a desired size of 0 that EKS hasn't rejected, desiredSize stays unset, because the observed size can lag an autoscaler scale-up and sending 1 would shrink the node group.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    credentials=None,
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="gpu-l4",
+                            role="GPU",
+                            instanceType="g6.xlarge",
+                            nodeCount=1,
+                            minNodeCount=1,
+                            maxNodeCount=4,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-l4"),
+                            zones=[v1alpha1.Zone("us-west-2a"), v1alpha1.Zone("us-west-2b")],
+                        ),
+                    ],
+                ),
+                resources={
+                    "vpc": _observed_resource(ready=True),
+                    "subnet-0": _observed_resource(ready=True),
+                    "subnet-1": _observed_resource(ready=True),
+                    "subnet-2": _observed_resource(ready=True),
+                    "private-subnet-0": _observed_resource(ready=True),
+                    "private-subnet-1": _observed_resource(ready=True),
+                    "private-subnet-2": _observed_resource(ready=True),
+                    "internet-gateway": _observed_resource(ready=True),
+                    "nat-eip": _observed_resource(ready=True),
+                    "nat-gateway": _observed_resource(ready=True),
+                    "route-table": _observed_resource(ready=True),
+                    "route-default": _observed_resource(ready=True),
+                    "private-route-table": _observed_resource(ready=True),
+                    "private-route-default": _observed_resource(ready=True),
+                    "route-table-association-0": _observed_resource(ready=True),
+                    "route-table-association-1": _observed_resource(ready=True),
+                    "route-table-association-2": _observed_resource(ready=True),
+                    "private-route-table-association-0": _observed_resource(ready=True),
+                    "private-route-table-association-1": _observed_resource(ready=True),
+                    "private-route-table-association-2": _observed_resource(ready=True),
+                    "iam-role-cluster": _observed_resource(ready=True),
+                    "iam-attach-cluster-policy": _observed_resource(ready=True),
+                    "iam-role-node": _observed_resource(ready=True),
+                    "iam-attach-node-worker": _observed_resource(ready=True),
+                    "iam-attach-node-cni": _observed_resource(ready=True),
+                    "iam-attach-node-ecr": _observed_resource(ready=True),
+                    "cluster": _observed_eks_cluster(cluster_security_group_id=None, ready_condition=True),
+                    "cluster-auth": _observed_resource(ready=True),
+                    "nodegroup-system": _observed_resource(ready=True),
+                    "addon-vpc-cni": _observed_resource(ready=True),
+                    "addon-kube-proxy": _observed_resource(ready=True),
+                    "addon-coredns": _observed_resource(ready=False),
+                    "efs-filesystem": _observed_efs_filesystem(ready=True),
+                    "efs-security-group": _observed_resource(ready=True),
+                    "efs-security-group-ingress": _observed_resource(ready=True),
+                    "efs-mount-target-0": _observed_resource(ready=True),
+                    "efs-mount-target-1": _observed_resource(ready=True),
+                    "efs-mount-target-2": _observed_resource(ready=True),
+                    "iam-role-efs-csi": _observed_resource(ready=True),
+                    "iam-attach-efs-csi": _observed_resource(ready=True),
+                    "addon-eks-pod-identity-agent": _observed_resource(ready=True),
+                    "pod-identity-efs-csi": _observed_resource(ready=True),
+                    "addon-aws-efs-csi-driver": _observed_resource(ready=True),
+                    "iam-policy-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-role-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
+                    "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
+                    "release-cluster-autoscaler": _observed_resource(ready=True),
+                    "nodegroup-gpu-l4": _observed_nodegroup(ready=True, desired_size=0, update_error=None),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(node_pools=[{"name": "gpu-l4", "state": "Ready"}]),
+                resources={
+                    "vpc": _vpc(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "subnet-0": _subnet(
+                        name="test-cluster-subnet-us-west-2a-952dc",
+                        az="us-west-2a",
+                        cidr="10.0.0.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-1": _subnet(
+                        name="test-cluster-subnet-us-west-2b-2b80f",
+                        az="us-west-2b",
+                        cidr="10.0.16.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-2": _subnet(
+                        name="test-cluster-subnet-us-west-2c-03273",
+                        az="us-west-2c",
+                        cidr="10.0.32.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-0": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        az="us-west-2a",
+                        cidr="10.0.48.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-1": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2b-b7832",
+                        az="us-west-2b",
+                        cidr="10.0.64.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-2": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        az="us-west-2c",
+                        cidr="10.0.80.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "internet-gateway": _internet_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nat-eip": _nat_eip(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "nat-gateway": _nat_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table": _route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-default": _route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table": _private_route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-default": _private_route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-0": _route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-1": _route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-2": _route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-0": _private_route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-1": _private_route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-2": _private_route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster": _cluster_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-cluster-policy": _role_policy_attachment(
+                        role="cluster",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-node": _node_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-node-worker": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-cni": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-ecr": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "cluster": _eks_cluster(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "cluster-auth": _cluster_auth(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-system": _nodegroup_system(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-gpu-l4": _nodegroup_gpu(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                        min_size=1,
+                        desired_size=None,
+                    ),
+                    "addon-vpc-cni": _addon(
+                        name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-kube-proxy": _addon(
+                        name="kube-proxy", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-coredns": _addon(
+                        name="coredns",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "efs-filesystem": _efs_filesystem(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group": _efs_security_group(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group-ingress": _efs_security_group_ingress(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-mount-target-0": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-1": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2b-b7832",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-2": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-efs-csi": _pod_identity_role(
+                        role="efs-csi", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-efs-csi": _role_policy_attachment(
+                        role="efs-csi",
+                        arn="arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "addon-eks-pod-identity-agent": _addon(
+                        name="eks-pod-identity-agent",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "pod-identity-efs-csi": _pod_identity_association(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-aws-efs-csi-driver": _addon(
+                        name="aws-efs-csi-driver",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-policy-cluster-autoscaler": _autoscaler_policy(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster-autoscaler": _pod_identity_role(
+                        role="cluster-autoscaler",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-cluster-autoscaler": _autoscaler_attachment(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "pod-identity-cluster-autoscaler": _autoscaler_pod_identity(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "storage-class-rwx-efs": _storage_class_rwx_efs(),
+                    "release-cluster-autoscaler": _autoscaler_release(ready=fnv1.READY_TRUE),
+                    "provider-config-kubernetes": _provider_config(api_version="kubernetes.m.crossplane.io/v1alpha1"),
+                    "provider-config-helm": _provider_config(api_version="helm.m.crossplane.io/v1beta1"),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="50 of 51 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="PoolMaximumLowered",
+        reason="With the gpu-l4 pool's maxNodeCount of 4 below the node group's desired size of 6, the node group's desiredSize falls to 4, because EKS rejects a maximum below the desired size.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    credentials=None,
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="gpu-l4",
+                            role="GPU",
+                            instanceType="g6.xlarge",
+                            nodeCount=1,
+                            minNodeCount=0,
+                            maxNodeCount=4,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-l4"),
+                            zones=[v1alpha1.Zone("us-west-2a"), v1alpha1.Zone("us-west-2b")],
+                        ),
+                    ],
+                ),
+                resources={
+                    "vpc": _observed_resource(ready=True),
+                    "subnet-0": _observed_resource(ready=True),
+                    "subnet-1": _observed_resource(ready=True),
+                    "subnet-2": _observed_resource(ready=True),
+                    "private-subnet-0": _observed_resource(ready=True),
+                    "private-subnet-1": _observed_resource(ready=True),
+                    "private-subnet-2": _observed_resource(ready=True),
+                    "internet-gateway": _observed_resource(ready=True),
+                    "nat-eip": _observed_resource(ready=True),
+                    "nat-gateway": _observed_resource(ready=True),
+                    "route-table": _observed_resource(ready=True),
+                    "route-default": _observed_resource(ready=True),
+                    "private-route-table": _observed_resource(ready=True),
+                    "private-route-default": _observed_resource(ready=True),
+                    "route-table-association-0": _observed_resource(ready=True),
+                    "route-table-association-1": _observed_resource(ready=True),
+                    "route-table-association-2": _observed_resource(ready=True),
+                    "private-route-table-association-0": _observed_resource(ready=True),
+                    "private-route-table-association-1": _observed_resource(ready=True),
+                    "private-route-table-association-2": _observed_resource(ready=True),
+                    "iam-role-cluster": _observed_resource(ready=True),
+                    "iam-attach-cluster-policy": _observed_resource(ready=True),
+                    "iam-role-node": _observed_resource(ready=True),
+                    "iam-attach-node-worker": _observed_resource(ready=True),
+                    "iam-attach-node-cni": _observed_resource(ready=True),
+                    "iam-attach-node-ecr": _observed_resource(ready=True),
+                    "cluster": _observed_eks_cluster(cluster_security_group_id=None, ready_condition=True),
+                    "cluster-auth": _observed_resource(ready=True),
+                    "nodegroup-system": _observed_resource(ready=True),
+                    "addon-vpc-cni": _observed_resource(ready=True),
+                    "addon-kube-proxy": _observed_resource(ready=True),
+                    "addon-coredns": _observed_resource(ready=False),
+                    "efs-filesystem": _observed_efs_filesystem(ready=True),
+                    "efs-security-group": _observed_resource(ready=True),
+                    "efs-security-group-ingress": _observed_resource(ready=True),
+                    "efs-mount-target-0": _observed_resource(ready=True),
+                    "efs-mount-target-1": _observed_resource(ready=True),
+                    "efs-mount-target-2": _observed_resource(ready=True),
+                    "iam-role-efs-csi": _observed_resource(ready=True),
+                    "iam-attach-efs-csi": _observed_resource(ready=True),
+                    "addon-eks-pod-identity-agent": _observed_resource(ready=True),
+                    "pod-identity-efs-csi": _observed_resource(ready=True),
+                    "addon-aws-efs-csi-driver": _observed_resource(ready=True),
+                    "iam-policy-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-role-cluster-autoscaler": _observed_resource(ready=True),
+                    "iam-attach-cluster-autoscaler": _observed_resource(ready=True),
+                    "pod-identity-cluster-autoscaler": _observed_resource(ready=True),
+                    "release-cluster-autoscaler": _observed_resource(ready=True),
+                    "nodegroup-gpu-l4": _observed_nodegroup(
+                        ready=True,
+                        desired_size=6,
+                        update_error="InvalidParameterException: Maximum capacity 4 can't be lower than desired size 6",
+                    ),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(
+                    node_pools=[
+                        {
+                            "name": "gpu-l4",
+                            "state": "Failed",
+                            "message": "nodegroup-gpu-l4: InvalidParameterException: Maximum capacity 4 can't be lower than desired size 6",
+                        }
+                    ]
+                ),
+                resources={
+                    "vpc": _vpc(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "subnet-0": _subnet(
+                        name="test-cluster-subnet-us-west-2a-952dc",
+                        az="us-west-2a",
+                        cidr="10.0.0.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-1": _subnet(
+                        name="test-cluster-subnet-us-west-2b-2b80f",
+                        az="us-west-2b",
+                        cidr="10.0.16.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "subnet-2": _subnet(
+                        name="test-cluster-subnet-us-west-2c-03273",
+                        az="us-west-2c",
+                        cidr="10.0.32.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-0": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        az="us-west-2a",
+                        cidr="10.0.48.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-1": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2b-b7832",
+                        az="us-west-2b",
+                        cidr="10.0.64.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "private-subnet-2": _private_subnet(
+                        name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        az="us-west-2c",
+                        cidr="10.0.80.0/20",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "internet-gateway": _internet_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nat-eip": _nat_eip(cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE),
+                    "nat-gateway": _nat_gateway(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table": _route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-default": _route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table": _private_route_table(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-default": _private_route_default(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-0": _route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-1": _route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "route-table-association-2": _route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-0": _private_route_table_association(
+                        az="us-west-2a", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-1": _private_route_table_association(
+                        az="us-west-2b", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "private-route-table-association-2": _private_route_table_association(
+                        az="us-west-2c", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster": _cluster_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-cluster-policy": _role_policy_attachment(
+                        role="cluster",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-node": _node_role(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-node-worker": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-cni": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-node-ecr": _role_policy_attachment(
+                        role="node",
+                        arn="arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "cluster": _eks_cluster(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "cluster-auth": _cluster_auth(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-system": _nodegroup_system(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "nodegroup-gpu-l4": _nodegroup_gpu(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                        min_size=0,
+                        desired_size=4,
+                    ),
+                    "addon-vpc-cni": _addon(
+                        name="vpc-cni", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-kube-proxy": _addon(
+                        name="kube-proxy", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-coredns": _addon(
+                        name="coredns",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "efs-filesystem": _efs_filesystem(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group": _efs_security_group(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-security-group-ingress": _efs_security_group_ingress(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "efs-mount-target-0": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2a-6a89f",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-1": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2b-b7832",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "efs-mount-target-2": _efs_mount_target(
+                        subnet_name="test-cluster-private-subnet-us-west-2c-ef57d",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-role-efs-csi": _pod_identity_role(
+                        role="efs-csi", cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-attach-efs-csi": _role_policy_attachment(
+                        role="efs-csi",
+                        arn="arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "addon-eks-pod-identity-agent": _addon(
+                        name="eks-pod-identity-agent",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "pod-identity-efs-csi": _pod_identity_association(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "addon-aws-efs-csi-driver": _addon(
+                        name="aws-efs-csi-driver",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-policy-cluster-autoscaler": _autoscaler_policy(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "iam-role-cluster-autoscaler": _pod_identity_role(
+                        role="cluster-autoscaler",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "iam-attach-cluster-autoscaler": _autoscaler_attachment(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "pod-identity-cluster-autoscaler": _autoscaler_pod_identity(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
+                    ),
+                    "storage-class-rwx-efs": _storage_class_rwx_efs(),
+                    "release-cluster-autoscaler": _autoscaler_release(ready=fnv1.READY_TRUE),
+                    "provider-config-kubernetes": _provider_config(api_version="kubernetes.m.crossplane.io/v1alpha1"),
+                    "provider-config-helm": _provider_config(api_version="helm.m.crossplane.io/v1beta1"),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="50 of 51 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Failed",
+                    message="1 of 1 node pools failed: gpu-l4",
                 ),
             ],
         ),
