@@ -49,6 +49,10 @@ spec:
       pathPrefix: _output/functions/compose-inference-cluster
   - source: Tarball
     tarball:
+      name: compose-system-class
+      pathPrefix: _output/functions/compose-system-class
+  - source: Tarball
+    tarball:
       name: compose-nebius-cluster
       pathPrefix: _output/functions/compose-nebius-cluster
   - source: Tarball

@@ -76,8 +76,22 @@ def _desired_xr(*, node_pools: list[dict]) -> fnv1.Resource:
     )
 
 
-def _cluster(*, ready: fnv1.Ready) -> fnv1.Resource:
-    """The composed VKE cluster."""
+def _cluster(*, ready: fnv1.Ready, inline_pool: dict[str, Any] | None) -> fnv1.Resource:
+    """The composed VKE cluster, carrying inline_pool as its inline node pool.
+
+    With inline_pool None, the inline pool is the system pool the function
+    injects into every cluster whose spec declares no System pool.
+    """
+    if inline_pool is None:
+        inline_pool = {
+            "label": "system",
+            "plan": "vhp-8c-16gb-intel",
+            "nodeQuantity": 1,
+            "autoScaler": True,
+            "minNodes": 1,
+            "maxNodes": 2,
+            "labels": [{"key": "modelplane.ai/pool", "value": "system"}],
+        }
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
@@ -90,16 +104,7 @@ def _cluster(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "region": "ewr",
                         "version": "v1.36.6+1",
                         "haControlplanes": True,
-                        # The system node pool the function adds inline to every cluster.
-                        "nodePools": {
-                            "label": "system",
-                            "plan": "vhp-8c-16gb-intel",
-                            "nodeQuantity": 1,
-                            "autoScaler": True,
-                            "minNodes": 1,
-                            "maxNodes": 2,
-                            "labels": [{"key": "modelplane.ai/pool", "value": "system"}],
-                        },
+                        "nodePools": inline_pool,
                     },
                     "writeConnectionSecretToRef": {"name": "test-cluster-kubeconfig-55b57"},
                 },
@@ -109,8 +114,22 @@ def _cluster(*, ready: fnv1.Ready) -> fnv1.Resource:
     )
 
 
-def _observed_cluster(*, ready: bool) -> fnv1.Resource:
-    """The VKE cluster as observed, with a Ready condition that's True if ready and False if not."""
+def _observed_cluster(*, ready: bool, inline_pool: dict[str, Any] | None) -> fnv1.Resource:
+    """The VKE cluster as observed, with a Ready condition that's True if ready and False if not.
+
+    With inline_pool None, the observed inline pool is the injected system
+    pool, as in _cluster.
+    """
+    if inline_pool is None:
+        inline_pool = {
+            "label": "system",
+            "plan": "vhp-8c-16gb-intel",
+            "nodeQuantity": 1,
+            "autoScaler": True,
+            "minNodes": 1,
+            "maxNodes": 2,
+            "labels": [{"key": "modelplane.ai/pool", "value": "system"}],
+        }
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
@@ -123,15 +142,7 @@ def _observed_cluster(*, ready: bool) -> fnv1.Resource:
                         "region": "ewr",
                         "version": "v1.36.6+1",
                         "haControlplanes": True,
-                        "nodePools": {
-                            "label": "system",
-                            "plan": "vhp-8c-16gb-intel",
-                            "nodeQuantity": 1,
-                            "autoScaler": True,
-                            "minNodes": 1,
-                            "maxNodes": 2,
-                            "labels": [{"key": "modelplane.ai/pool", "value": "system"}],
-                        },
+                        "nodePools": inline_pool,
                     },
                     "writeConnectionSecretToRef": {"name": "test-cluster-kubeconfig-55b57"},
                 },
@@ -330,7 +341,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Pending"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                 },
             ),
             context=structpb.Struct(),
@@ -367,7 +378,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                 },
             ),
         ),
@@ -376,7 +387,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -422,7 +433,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                 },
             ),
         ),
@@ -431,7 +442,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "cpu-pool", "state": "Provisioning"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-cpu-pool": _node_pool_cpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -473,7 +484,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=False),
+                    "cluster": _observed_cluster(ready=False, inline_pool=None),
                     "provider-config-kubernetes": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
@@ -514,7 +525,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -558,7 +569,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=False),
+                    "cluster": _observed_cluster(ready=False, inline_pool=None),
                     "node-pool-gpu-l40s": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
@@ -603,7 +614,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -647,7 +658,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                 },
             ),
         ),
@@ -656,7 +667,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=2,
                         autoscaling=None,
@@ -682,19 +693,31 @@ COMPOSE_CASES = [
             ],
         ),
     ),
-    # The pool's nodeCount and minNodeCount are both 2, so this case can't tell
-    # which of them sets the autoscaler's floor.
+    # The workers pool's nodeCount and minNodeCount are both 2, so this case
+    # can't tell which of them sets the autoscaler's floor; the sys pool's
+    # differ, so its inline minNodes does.
     Case(
         name="SystemRolePool",
         reason=(
-            "A VultrCluster's System-role pool autoscales from a floor of 2 nodes to maxNodeCount, gets neither "
-            "GPU labels nor a taint, counts under ClusterReady, and is left out of status.nodePools - and with no "
-            "GPU pool there is no GPU observer to compose."
+            "A VultrCluster's first System pool becomes the cluster's inline pool; the second autoscales from a "
+            "floor of 2 nodes to maxNodeCount as a separate pool with neither GPU labels nor a taint, counts under "
+            "ClusterReady, and is left out of status.nodePools - and with no GPU pool there is no GPU observer to "
+            "compose."
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_xr(
                     node_pools=[
+                        # The first System pool takes the cluster's inline
+                        # slot; "workers" composes as a separate pool.
+                        v1alpha1.NodePool(
+                            name="sys",
+                            role="System",
+                            plan="vc2-4c-8gb",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
                         v1alpha1.NodePool(
                             name="workers",
                             role="System",
@@ -706,7 +729,18 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(
+                        ready=True,
+                        inline_pool={
+                            "label": "sys",
+                            "plan": "vc2-4c-8gb",
+                            "nodeQuantity": 2,
+                            "autoScaler": True,
+                            "minNodes": 1,
+                            "maxNodes": 3,
+                            "labels": [{"key": "modelplane.ai/pool", "value": "sys"}],
+                        },
+                    ),
                 },
             ),
         ),
@@ -715,7 +749,18 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(
+                        ready=fnv1.READY_TRUE,
+                        inline_pool={
+                            "label": "sys",
+                            "plan": "vc2-4c-8gb",
+                            "nodeQuantity": 2,
+                            "autoScaler": True,
+                            "minNodes": 1,
+                            "maxNodes": 3,
+                            "labels": [{"key": "modelplane.ai/pool", "value": "sys"}],
+                        },
+                    ),
                     "node-pool-workers": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
@@ -758,6 +803,153 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
+        name="TwoSystemPools",
+        reason="A VultrCluster's first declared System pool replaces the injected inline pool, while the second System pool and the GPU pool compose as separate KubernetesNodePools.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="sys",
+                            role="System",
+                            plan="vc2-4c-8gb",
+                            nodeCount=2,
+                            minNodeCount=1,
+                            maxNodeCount=3,
+                        ),
+                        v1alpha1.NodePool(
+                            name="sys2",
+                            role="System",
+                            plan="vc2-6c-16gb",
+                            nodeCount=1,
+                            minNodeCount=1,
+                            maxNodeCount=2,
+                        ),
+                        v1alpha1.NodePool(
+                            name="gpu-l40s",
+                            role="GPU",
+                            plan="vcg-l40s-16c-180g-48vram",
+                            maxNodeCount=4,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-l40s"),
+                        ),
+                    ],
+                ),
+                resources={
+                    "cluster": _observed_cluster(
+                        ready=True,
+                        inline_pool={
+                            "label": "sys",
+                            "plan": "vc2-4c-8gb",
+                            "nodeQuantity": 2,
+                            "autoScaler": True,
+                            "minNodes": 1,
+                            "maxNodes": 3,
+                            "labels": [{"key": "modelplane.ai/pool", "value": "sys"}],
+                        },
+                    ),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}]),
+                resources={
+                    "cluster": _cluster(
+                        ready=fnv1.READY_TRUE,
+                        inline_pool={
+                            "label": "sys",
+                            "plan": "vc2-4c-8gb",
+                            "nodeQuantity": 2,
+                            "autoScaler": True,
+                            "minNodes": 1,
+                            "maxNodes": 3,
+                            "labels": [{"key": "modelplane.ai/pool", "value": "sys"}],
+                        },
+                    ),
+                    "node-pool-sys2": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "vke.vultr.m.upbound.io/v1beta1",
+                                "kind": "KubernetesNodePool",
+                                "spec": {
+                                    "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "default"},
+                                    "forProvider": {
+                                        "label": "sys2",
+                                        "plan": "vc2-6c-16gb",
+                                        "nodeQuantity": 1,
+                                        "labels": [{"key": "modelplane.ai/pool", "value": "sys2"}],
+                                        "clusterIdSelector": {"matchControllerRef": True},
+                                        "autoScaler": True,
+                                        "minNodes": 1,
+                                        "maxNodes": 2,
+                                    },
+                                },
+                            }
+                        ),
+                    ),
+                    "node-pool-gpu-l40s": _node_pool_gpu(
+                        node_quantity=1,
+                        autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "provider-config-kubernetes": _provider_config(),
+                    "gpu-observer": _gpu_observer(ready=fnv1.READY_UNSPECIFIED),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="2 of 3 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="NoNodePools",
+        reason="A VultrCluster declaring no node pools composes the cluster with the injected inline system pool, no separate KubernetesNodePools, and no GPU observer - there is no GPU stack to validate, so the cluster hosts only the inference gateway.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(node_pools=[]),
+                resources={
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
+                },
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(node_pools=[]),
+                resources={
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
+                    "provider-config-kubernetes": _provider_config(),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Available",
+                ),
+            ],
+        ),
+    ),
+    Case(
         name="GPUObserverReady",
         reason="With the GPU observer observed Ready alongside the cluster and node pool, a VultrCluster marks every composed resource ready.",
         req=fnv1.RunFunctionRequest(
@@ -774,7 +966,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                     "node-pool-gpu-l40s": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
@@ -863,7 +1055,7 @@ COMPOSE_CASES = [
             desired=fnv1.State(
                 composite=_desired_xr(node_pools=[{"name": "gpu-l40s", "state": "Ready"}]),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -906,7 +1098,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=False),
+                    "cluster": _observed_cluster(ready=False, inline_pool=None),
                 },
             ),
         ),
@@ -917,7 +1109,7 @@ COMPOSE_CASES = [
                     node_pools=[{"name": "gpu-l40s", "state": "Pending"}, {"name": "cpu-pool", "state": "Pending"}]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                 },
             ),
             context=structpb.Struct(),
@@ -955,7 +1147,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                     "node-pool-gpu-l40s": _observed_managed_resource(ready=True, failure=None),
                     "node-pool-cpu-pool": _observed_managed_resource(ready=True, failure=None),
                     "gpu-observer": _observed_managed_resource(ready=False, failure=None),
@@ -969,7 +1161,7 @@ COMPOSE_CASES = [
                     node_pools=[{"name": "gpu-l40s", "state": "Provisioning"}, {"name": "cpu-pool", "state": "Ready"}]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -1018,7 +1210,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                     "node-pool-gpu-l40s": _observed_managed_resource(ready=True, failure=None),
                     "node-pool-cpu-pool": _observed_managed_resource(ready=True, failure=None),
                     "gpu-observer": _observed_managed_resource(ready=True, failure=None),
@@ -1032,7 +1224,7 @@ COMPOSE_CASES = [
                     node_pools=[{"name": "gpu-l40s", "state": "Ready"}, {"name": "cpu-pool", "state": "Ready"}]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -1080,7 +1272,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=True),
+                    "cluster": _observed_cluster(ready=True, inline_pool=None),
                     "node-pool-gpu-l40s": _observed_managed_resource(ready=True, failure=None),
                     "node-pool-cpu-pool": _observed_managed_resource(
                         ready=False, failure="async create failed: Plan is not available in the selected region"
@@ -1103,7 +1295,7 @@ COMPOSE_CASES = [
                     ]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_TRUE),
+                    "cluster": _cluster(ready=fnv1.READY_TRUE, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},
@@ -1165,7 +1357,7 @@ COMPOSE_CASES = [
                     node_pools=[{"name": "gpu-l40s", "state": "Pending"}, {"name": "cpu-pool", "state": "Pending"}]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                 },
             ),
             context=structpb.Struct(),
@@ -1203,7 +1395,7 @@ COMPOSE_CASES = [
                     ],
                 ),
                 resources={
-                    "cluster": _observed_cluster(ready=False),
+                    "cluster": _observed_cluster(ready=False, inline_pool=None),
                     "node-pool-gpu-l40s": _observed_managed_resource(ready=True, failure=None),
                     "node-pool-cpu-pool": _observed_managed_resource(ready=True, failure=None),
                     "gpu-observer": _observed_managed_resource(ready=True, failure=None),
@@ -1217,7 +1409,7 @@ COMPOSE_CASES = [
                     node_pools=[{"name": "gpu-l40s", "state": "Ready"}, {"name": "cpu-pool", "state": "Ready"}]
                 ),
                 resources={
-                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED),
+                    "cluster": _cluster(ready=fnv1.READY_UNSPECIFIED, inline_pool=None),
                     "node-pool-gpu-l40s": _node_pool_gpu(
                         node_quantity=1,
                         autoscaling={"autoScaler": True, "minNodes": 1, "maxNodes": 4},

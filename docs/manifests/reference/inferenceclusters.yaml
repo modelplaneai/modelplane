@@ -8,6 +8,11 @@ spec:
     gke:
       region: us-central1
   nodePools:
+    - name: infra
+      role: System
+      className: gke-e2-standard-8
+      minNodeCount: 1
+      maxNodeCount: 3
     - name: h100-pool
       className: h100-8x-byo
       nodeCount: 2

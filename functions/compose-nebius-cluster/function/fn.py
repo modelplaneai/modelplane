@@ -62,9 +62,10 @@ from models.io.upbound.m.nebius.providerconfig import v1beta1 as nebiuspcv1beta1
 from models.io.upbound.m.nebius.vpc.network import v1beta1 as networkv1beta1
 from models.io.upbound.m.nebius.vpc.subnet import v1beta1 as subnetv1beta1
 
-# System pool injected into every mk8s cluster to host control-plane
-# components (Envoy Gateway, LeaderWorkerSet, cert-manager, etc.). Not part of
-# the user-facing API - compose-inference-cluster only passes GPU pools.
+# System pool injected into an mk8s cluster to host control-plane
+# components (Envoy Gateway, LeaderWorkerSet, cert-manager, etc.) when the
+# spec declares no System pool of its own. Declared System pools compose
+# like any other pool and replace this default.
 _SYSTEM_POOL_NAME = "system"
 _SYSTEM_POOL_PLATFORM = "cpu-d3"
 _SYSTEM_POOL_PRESET = "4vcpu-16gb"
@@ -279,6 +280,26 @@ class Composer:
     def _cred_name(self) -> str:
         creds = self.xr.spec.credentials
         return creds.name if creds and creds.name else "default"
+
+    def _keep_injected_system_pool(self) -> bool:
+        """Whether to compose the injected default system node group.
+
+        Always when the spec declares no System pool. When it does, an
+        already-existing injected group is kept until a declared System pool
+        is observed Ready, so the serving stack has nodes to run on during
+        the handover; after that the injected group drops out of desired
+        state and is deleted. (The InferenceCluster XRD reserves the name
+        system, so a declared pool can never take over the injected one's
+        resource key.)"""
+        system_pools = [p for p in self.xr.spec.nodePools if p.role == "System"]
+        if not system_pools:
+            return True
+        if f"nodegroup-{_SYSTEM_POOL_NAME}" not in self.req.observed.resources:
+            return False
+        return not any(
+            resource.get_condition(self.req.observed.resources.get(f"nodegroup-{p.name}"), "Ready").status == "True"
+            for p in system_pools
+        )
 
     def compose(self) -> None:
         # Credentials gate only their consumers: the ProviderConfigs, the CSI
@@ -618,7 +639,8 @@ class Composer:
                 "Waiting for the subnet and cache filesystem ids before composing node groups",
             )
             return
-        self._compose_system_group(subnet_id=subnet_id, filesystem_id=filesystem_id)
+        if self._keep_injected_system_pool():
+            self._compose_system_group(subnet_id=subnet_id, filesystem_id=filesystem_id)
         for pool in self.xr.spec.nodePools:
             labels = {_LABEL_POOL: pool.name}
             if pool.role == "GPU" and pool.gpu:
@@ -905,7 +927,8 @@ class Composer:
             "filesystem",
         ]
         managed_resources += [f"gpu-cluster-{fabric}" for fabric in self._fabrics()]
-        managed_resources.append(f"nodegroup-{_SYSTEM_POOL_NAME}")
+        if self._keep_injected_system_pool():
+            managed_resources.append(f"nodegroup-{_SYSTEM_POOL_NAME}")
         managed_resources += [f"nodegroup-{pool.name}" for pool in self.xr.spec.nodePools]
         managed_resources.append("release-csi-mounted-fs-path")
 

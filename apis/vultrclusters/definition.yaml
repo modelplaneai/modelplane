@@ -39,6 +39,9 @@ spec:
             - region
             - kubernetesVersion
             - nodePools
+            x-kubernetes-validations:
+            - rule: "self.nodePools.filter(p, p.role == 'System') == oldSelf.nodePools.filter(p, p.role == 'System')"
+              message: System pools map to the cluster's create-only inline pool and are immutable; recreate the cluster to change them.
             properties:
               region:
                 type: string
@@ -79,9 +82,10 @@ spec:
               nodePools:
                 type: array
                 description: >-
-                  Node pools for the cluster. At least one System pool is
-                  required for controllers and infrastructure workloads.
-                minItems: 1
+                  Node pools for the cluster. A default system pool for
+                  controllers and infrastructure workloads is carried
+                  inline on the cluster when the list declares no System
+                  pool of its own. May be empty.
                 maxItems: 8
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys:

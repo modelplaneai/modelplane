@@ -50,6 +50,18 @@ spec:
               message: nodePools[].reservationRef is only supported when cluster.source is GKE or EKS.
             - rule: "self.cluster.source != 'UpCloud' || !has(self.nodePools) || !self.nodePools.exists(p, has(p.maxNodeCount)) || (has(self.cluster.upcloud) && has(self.cluster.upcloud.autoscaler))"
               message: cluster.upcloud.autoscaler is required when a node pool sets maxNodeCount and cluster.source is UpCloud.
+            - rule: "self.cluster.source != 'Existing' || !has(self.nodePools) || self.nodePools.all(p, p.role != 'System')"
+              message: System pools only apply to clusters Modelplane provisions, not Existing ones.
+            - rule: "!(self.cluster.source in ['CoreWeave', 'UpCloud']) || !has(self.nodePools) || self.nodePools.all(p, p.role != 'System')"
+              message: System pools are not supported on CoreWeave or UpCloud yet; the cluster keeps its automatically provisioned system pool.
+            - rule: "self.cluster.source != 'Civo' || !has(self.nodePools) || self.nodePools.all(p, p.role != 'System' || !has(p.maxNodeCount))"
+              message: a Civo System pool is fixed-size because it becomes the cluster's create-only inline pool, which the cluster autoscaler cannot scale; omit maxNodeCount.
+            - rule: "!(self.cluster.source in ['AKS', 'Vultr', 'Civo']) || !has(self.nodePools) || self.nodePools.filter(p, p.role == 'System').size() <= 1"
+              message: AKS, Vultr and Civo put the first System pool inline on the cluster, and nodePools order carries no meaning, so declare at most one System pool on these clouds.
+            - rule: "!(self.cluster.source in ['Vultr', 'Civo']) || (has(self.nodePools) ? self.nodePools.filter(p, p.role == 'System') : []) == (has(oldSelf.nodePools) ? oldSelf.nodePools.filter(p, p.role == 'System') : [])"
+              message: Vultr and Civo System pools map to the cluster's create-only inline pool and are immutable; recreate the cluster to change them.
+            - rule: "self.cluster.source != 'AKS' || !has(self.nodePools) || self.nodePools.all(p, p.name.matches('^[a-z][a-z0-9]{0,11}$'))"
+              message: an AKS pool name is at most 12 lowercase alphanumeric characters starting with a letter (Azure agent pool naming).
             properties:
               cluster:
                 type: object
@@ -580,12 +592,17 @@ spec:
               nodePools:
                 type: array
                 description: >-
-                  Inference node pools available on this cluster. Each pool
-                  references an InferenceClass that describes the
-                  hardware shape and (for provisioned clusters) how to
-                  create the pool. System pools for control-plane
-                  components are provisioned automatically.
-                minItems: 1
+                  Node pools available on this cluster. Inference pools
+                  (the default role) reference an InferenceClass that
+                  describes the hardware shape and (for provisioned
+                  clusters) how to create the pool. System pools host the
+                  serving stack and other infrastructure components and
+                  reference a SystemClass; one is provisioned
+                  automatically unless you declare your own with role
+                  System, in which case only your System pools are created.
+                  Omit nodePools (or declare only System pools) for a
+                  cluster without Inference pools, such as one that only
+                  hosts the inference gateway.
                 maxItems: 8
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
@@ -600,6 +617,18 @@ spec:
                       system is reserved for the system node pool every
                       provisioned cluster injects; a pool by that name would
                       take its place.
+                  - rule: "self.role == 'Inference' || !has(self.reservationRef)"
+                    message: reservationRef is only valid for Inference pools.
+                  - rule: "self.role == 'Inference' || !has(self.fabric)"
+                    message: fabric is only valid for Inference pools.
+                  - rule: "self.role == 'Inference' || !has(self.zones)"
+                    message: zones is only valid for Inference pools.
+                  - rule: "self.role != 'System' || has(self.maxNodeCount) || self.nodeCount >= 1 || (has(self.minNodeCount) && self.minNodeCount >= 1)"
+                    message: a fixed-size System pool must keep at least one node; set nodeCount or minNodeCount to 1 or higher.
+                  - rule: "self.role != 'System' || !has(self.maxNodeCount) || (has(self.minNodeCount) && self.minNodeCount >= 1)"
+                    message: an autoscaled System pool must set minNodeCount to 1 or higher; scaling it to zero takes the serving stack down.
+                  - rule: "self.role != 'System' || !has(self.maxNodeCount) || !has(self.minNodeCount) || self.maxNodeCount >= self.minNodeCount"
+                    message: a System pool's maxNodeCount must be at least its minNodeCount.
                   properties:
                     name:
                       type: string
@@ -609,11 +638,25 @@ spec:
                         Name of the pool. Its nodes carry it as the value of
                         the modelplane.ai/pool label, and the cluster agent
                         observes the pool through an object of this name.
+                    role:
+                      type: string
+                      default: Inference
+                      description: >-
+                        Determines what workloads this pool runs. Inference
+                        pools host inference workloads and take their shape
+                        from the InferenceClass named in className. System
+                        pools host the serving stack and infrastructure
+                        components and take their shape from the SystemClass
+                        named in className; declaring one or more System
+                        pools replaces the automatically provisioned system
+                        pool.
+                      enum: [System, Inference]
                     className:
                       type: string
                       description: >-
-                        Name of the InferenceClass describing this pool's
-                        hardware.
+                        Name of the class describing this pool's hardware:
+                        an InferenceClass for Inference pools, a SystemClass
+                        for System pools.
                       minLength: 1
                       maxLength: 253
                     nodeCount:
@@ -723,10 +766,12 @@ spec:
               nodePools:
                 type: array
                 description: >-
-                  The provisioning state of each node pool in spec.nodePools,
-                  as the cluster Modelplane provisions reports it. Not set
-                  when source is Existing, because Modelplane doesn't
-                  provision those pools.
+                  The provisioning state of each Inference pool in
+                  spec.nodePools, as the cluster Modelplane provisions
+                  reports it. System pools are left out, because the
+                  provisioned cluster doesn't report them. Not set when
+                  source is Existing, because Modelplane doesn't provision
+                  those pools.
                 maxItems: 8
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
@@ -809,8 +854,9 @@ spec:
                   Schedulable node pools on this cluster - GPU and CPU alike;
                   every pool whose class declares devices - derived from the
                   referenced classes, the per-pool node counts, and what the
-                  cluster agent observes of each pool. ModelDeployment
-                  scheduling matches against these.
+                  cluster agent observes of each pool. System pools don't
+                  appear here. ModelDeployment scheduling matches against
+                  these.
                 maxItems: 8
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
