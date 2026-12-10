@@ -30,7 +30,7 @@ serving:
       spec:
         containers:
         - name: epp
-          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0
+          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
           args:
           - --pool-name=$(MODELPLANE_POOL_NAME)
           - --config-file=$(MODELPLANE_PICKER_CONFIG)
@@ -169,11 +169,11 @@ engines:
       spec:
         containers:
         - name: sidecar              # the sidecar, on port 8000
-          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0
+          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
           args:
           - --secure-proxy=false
           - --kv-connector=nixlv2    # matches the engine's connector
-          - --vllm-port=8001
+          - --model-server-port=8001
           ports:
           - containerPort: 8000
           readinessProbe:            # ready once it listens
@@ -260,7 +260,7 @@ probe calls the health service. This container runs llm-d's picker:
 ```yaml
 containers:
 - name: epp
-  image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0
+  image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
   args:
   - --pool-name=$(MODELPLANE_POOL_NAME)
   - --pool-namespace=$(MODELPLANE_POOL_NAMESPACE)
@@ -359,7 +359,7 @@ spec:
             spec:
               containers:
               - name: epp
-                image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0
+                image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
                 args:
                 - --pool-name=$(MODELPLANE_POOL_NAME)
                 - --pool-namespace=$(MODELPLANE_POOL_NAMESPACE)
@@ -370,7 +370,7 @@ spec:
                 - --metrics-port=$(MODELPLANE_METRICS_PORT)
                 - --metrics-endpoint-auth=false
           config:
-            apiVersion: llm-d.ai/v1alpha1
+            apiVersion: llm-d.ai/v1
             kind: EndpointPickerConfig
             plugins:
             - type: approx-prefix-cache-producer
@@ -456,11 +456,11 @@ spec:
             spec:
               containers:
               - name: sidecar
-                image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0
+                image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
                 args:
                 - --secure-proxy=false
                 - --kv-connector=sglang
-                - --vllm-port=8001
+                - --model-server-port=8001
                 ports:
                 - containerPort: 8000
                 readinessProbe:

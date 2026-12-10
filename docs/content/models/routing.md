@@ -52,11 +52,11 @@ engines:
       spec:
         containers:
         - name: sidecar              # the sidecar, on port 8000
-          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0
+          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
           args:
           - --secure-proxy=false
           - --kv-connector=nixlv2    # matches the engine's connector
-          - --vllm-port=8001
+          - --model-server-port=8001
           ports:
           - containerPort: 8000
           readinessProbe:            # ready once it listens
@@ -112,7 +112,7 @@ picker:
 ```yaml {nocopy=true}
 containers:
 - name: epp
-  image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0
+  image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
   args:
   - --pool-name=$(MODELPLANE_POOL_NAME)
   - --pool-namespace=$(MODELPLANE_POOL_NAMESPACE)
@@ -190,7 +190,7 @@ The sidecar and the picker must match your engines:
 
 
 <!-- vale ai-tells.BareNames = NO -->
-The sidecar's `--vllm-port` specifies the decode engine's port, whatever the engine
+The sidecar's `--model-server-port` specifies the decode engine's port, whatever the engine
 is.
 <!-- vale ai-tells.BareNames = YES -->
 
@@ -269,7 +269,7 @@ spec:
             spec:
               containers:
               - name: epp
-                image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0
+                image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
                 args:
                 - --pool-name=$(MODELPLANE_POOL_NAME)
                 - --pool-namespace=$(MODELPLANE_POOL_NAMESPACE)
@@ -280,7 +280,7 @@ spec:
                 - --metrics-port=$(MODELPLANE_METRICS_PORT)
                 - --metrics-endpoint-auth=false
           config:
-            apiVersion: llm-d.ai/v1alpha1
+            apiVersion: llm-d.ai/v1
             kind: EndpointPickerConfig
             plugins:
             - type: approx-prefix-cache-producer
@@ -366,11 +366,11 @@ spec:
             spec:
               containers:
               - name: sidecar
-                image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0
+                image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
                 args:
                 - --secure-proxy=false
                 - --kv-connector=sglang
-                - --vllm-port=8001
+                - --model-server-port=8001
                 ports:
                 - containerPort: 8000
                 readinessProbe:
@@ -410,7 +410,7 @@ scores prefix matches on the first 128K tokens of a prompt. It doesn't limit the
 prompts the engine accepts.
 
 ```yaml {nocopy=true}
-apiVersion: llm-d.ai/v1alpha1
+apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: approx-prefix-cache-producer
@@ -441,7 +441,7 @@ that's larger. SGLang needs `always-disagg-pd-decider` in place of
 `prefix-based-pd-decider`.
 
 ```yaml
-apiVersion: llm-d.ai/v1alpha1
+apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: approx-prefix-cache-producer
