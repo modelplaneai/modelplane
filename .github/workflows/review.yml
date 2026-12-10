@@ -193,7 +193,9 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          # Without --settle the trigger returns before udev applies the rule,
+          # so the check below can race it.
+          sudo udevadm trigger --settle --name-match=kvm
           # GitHub's x86 runners expose KVM in practice, but don't guarantee
           # it, and a runner without it can't start the VM.
           if ! test -w /dev/kvm; then
