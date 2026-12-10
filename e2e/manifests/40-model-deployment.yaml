@@ -1,11 +1,12 @@
 # A single Standalone engine (Unified serving, the default). Modelplane composes
 # the full serving path for it (an InferencePool, an endpoint-picker, and an
 # HTTPRoute), so this exercises real routing. The engine is a mock server: it
-# needs no GPU and no model, so the pod goes Ready and answers both
-# /v1/chat/completions (OpenAI) and /v1/messages (Anthropic), the way a vLLM
-# server exposes both, without real inference. It listens on 8080 and reports
-# health at /v1/models, so the deployment sets serving.port and the engine's
-# readinessProbe, the way an engine other than vLLM would.
+# needs no GPU and no model, so the pod goes Ready and answers
+# /v1/chat/completions and /v1/audio/transcriptions (OpenAI) and /v1/messages
+# (Anthropic), the way a vLLM server exposes them, without real inference. It
+# listens on 8080 and reports health at /v1/models, so the deployment sets
+# serving.port and the engine's readinessProbe, the way an engine other than
+# vLLM would.
 apiVersion: modelplane.ai/v1alpha1
 kind: ModelDeployment
 metadata:
@@ -39,7 +40,7 @@ spec:
                 command: ["python", "-u", "-c"]
                 args:
                 - |
-                  import json, os, sys, http.server
+                  import email.parser, email.policy, hashlib, json, os, sys, http.server
                   served = None
                   for a in sys.argv[1:]:
                       if a.startswith("--served-model-name="):
@@ -92,8 +93,32 @@ spec:
                                   self.rfile.readline()
                               return b"".join(chunks)
                           return self.rfile.read(int(self.headers.get("content-length") or 0))
+                      def _transcribe(self, raw):
+                          # A transcription request is multipart/form-data, as
+                          # it is to vLLM, so a body that a hop re-encoded or cut
+                          # short fails to parse here. Reporting the audio's size
+                          # and digest lets a caller tell it arrived intact.
+                          head = b"content-type: " + self.headers.get("content-type", "").encode() + b"\r\n\r\n"
+                          msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(head + raw)
+                          form = {}
+                          if msg.is_multipart():
+                              for p in msg.iter_parts():
+                                  form[p.get_param("name", header="content-disposition")] = p.get_payload(decode=True)
+                          if "file" not in form:
+                              self._s({"error": {"message": "Invalid multipart data.", "type": "BadRequestError"}}, 400)
+                              return
+                          model = (form.get("model") or b"").decode()
+                          if model != served:
+                              self._s({"error": {"message": "model %r not found, this engine serves %r" % (model, served),
+                                                 "type": "NotFoundError"}}, 404)
+                              return
+                          audio = form["file"]
+                          self._s({"text": "Heard %d bytes, sha256 %s" % (len(audio), hashlib.sha256(audio).hexdigest())})
                       def do_POST(self):
                           raw = self._read_body()
+                          if self.path.startswith("/v1/audio/transcriptions"):
+                              self._transcribe(raw)
+                              return
                           try:
                               body = json.loads(raw or b"{}")
                           except Exception:
