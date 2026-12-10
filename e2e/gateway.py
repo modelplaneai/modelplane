@@ -70,9 +70,21 @@ class Client:
     pod: str
 
     def request(
-        self, url: str, headers: dict[str, str], body: object | None = None, *, raw: str | None = None
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: object | None = None,
+        *,
+        raw: str | None = None,
+        form: dict[str, str] | None = None,
+        files: dict[str, str] | None = None,
     ) -> Response:
-        """Send a request, a POST of body as JSON (or of raw as is) if there is one and otherwise a GET."""
+        """Send a request and return what came back.
+
+        It's a POST of body as JSON, of raw as is, or of form and files as
+        multipart/form-data, where files maps a field to a path in the pod. With
+        none of them it's a GET.
+        """
         write_out = "\n%{content_type}\n%{http_code}"
         curl = ["curl", "--silent", "--show-error", "--max-time", "15", "--write-out", write_out, url]
         for name, value in headers.items():
@@ -81,6 +93,10 @@ class Client:
             raw = json.dumps(body)
         if raw is not None:
             curl += ["--header", "content-type: application/json", "--data", raw]
+        for name, value in (form or {}).items():
+            curl += ["--form-string", f"{name}={value}"]
+        for name, path in (files or {}).items():
+            curl += ["--form", f"{name}=@{path}"]
         result = self.cluster.exec(self.pod, self.namespace, curl)
         # curl exits non-zero only when no HTTP response came back.
         if result.code != 0:

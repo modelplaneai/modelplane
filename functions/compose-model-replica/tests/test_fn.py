@@ -507,7 +507,7 @@ def _epp(*, ready: fnv1.Ready, config_checksum: str) -> fnv1.Resource:
                                         "containers": [
                                             {
                                                 "name": "epp",
-                                                "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                                "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                                 "args": [
                                                     "--pool-name=$(MODELPLANE_POOL_NAME)",
                                                     "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
@@ -582,7 +582,7 @@ def _epp_config(*, ready: fnv1.Ready) -> fnv1.Resource:
                             "metadata": {"name": "test-replica-epp", "namespace": "mp-ml-team-51733"},
                             "data": {
                                 "epp-config.yaml": (
-                                    "apiVersion: llm-d.ai/v1alpha1\n"
+                                    "apiVersion: llm-d.ai/v1\n"
                                     "kind: EndpointPickerConfig\n"
                                     "plugins:\n"
                                     "- type: approx-prefix-cache-producer\n"
@@ -1049,7 +1049,7 @@ COMPOSE_CASES = [
                                     containers=[
                                         v1alpha1.ContainerModel(
                                             name="epp",
-                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                             args=[
                                                 "--pool-name=$(MODELPLANE_POOL_NAME)",
                                                 "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
@@ -1064,7 +1064,7 @@ COMPOSE_CASES = [
                                     ]
                                 )
                             ),
-                            config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
+                            config={"apiVersion": "llm-d.ai/v1", "kind": "EndpointPickerConfig"},
                         ),
                     ),
                 )
@@ -1121,7 +1121,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
+                        config_checksum="4c194b81db917abf3b31e7820a640341cccf4740fda95be49b31bc01b9afaefb",
                     ),
                     # The user's config, rendered as JSON with its keys sorted.
                     "epp-config": fnv1.Resource(
@@ -1140,7 +1140,7 @@ COMPOSE_CASES = [
                                             "data": {
                                                 "epp-config.yaml": (
                                                     "{\n"
-                                                    '  "apiVersion": "llm-d.ai/v1alpha1",\n'
+                                                    '  "apiVersion": "llm-d.ai/v1",\n'
                                                     '  "kind": "EndpointPickerConfig"\n'
                                                     "}"
                                                 )
@@ -1212,7 +1212,7 @@ COMPOSE_CASES = [
                                     containers=[
                                         v1alpha1.ContainerModel(
                                             name="epp",
-                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                             args=[
                                                 "--pool-name=$(MODELPLANE_POOL_NAME)",
                                                 "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
@@ -1227,7 +1227,7 @@ COMPOSE_CASES = [
                                     ]
                                 )
                             ),
-                            config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
+                            config={"apiVersion": "llm-d.ai/v1", "kind": "EndpointPickerConfig"},
                         ),
                     ),
                 )
@@ -1284,7 +1284,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
+                        config_checksum="4c194b81db917abf3b31e7820a640341cccf4740fda95be49b31bc01b9afaefb",
                     ),
                     # The user's config, rendered as JSON with its keys sorted.
                     "epp-config": fnv1.Resource(
@@ -1303,7 +1303,7 @@ COMPOSE_CASES = [
                                             "data": {
                                                 "epp-config.yaml": (
                                                     "{\n"
-                                                    '  "apiVersion": "llm-d.ai/v1alpha1",\n'
+                                                    '  "apiVersion": "llm-d.ai/v1",\n'
                                                     '  "kind": "EndpointPickerConfig"\n'
                                                     "}"
                                                 )
@@ -1377,7 +1377,7 @@ COMPOSE_CASES = [
                                     containers=[
                                         v1alpha1.ContainerModel(
                                             name="epp",
-                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            image="ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                             args=[
                                                 "--pool-name=$(MODELPLANE_POOL_NAME)",
                                                 "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
@@ -1392,7 +1392,7 @@ COMPOSE_CASES = [
                                     ]
                                 )
                             ),
-                            config={"apiVersion": "llm-d.ai/v1alpha1", "kind": "EndpointPickerConfig"},
+                            config={"apiVersion": "llm-d.ai/v1", "kind": "EndpointPickerConfig"},
                         ),
                     ),
                 )
@@ -1449,7 +1449,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="cea77cf711f4c10cb373847380535aa103899d74fa07e9a914cacc6ed05cd479",
+                        config_checksum="4c194b81db917abf3b31e7820a640341cccf4740fda95be49b31bc01b9afaefb",
                     ),
                     # The user's config, rendered as JSON with its keys sorted.
                     "epp-config": fnv1.Resource(
@@ -1468,7 +1468,7 @@ COMPOSE_CASES = [
                                             "data": {
                                                 "epp-config.yaml": (
                                                     "{\n"
-                                                    '  "apiVersion": "llm-d.ai/v1alpha1",\n'
+                                                    '  "apiVersion": "llm-d.ai/v1",\n'
                                                     '  "kind": "EndpointPickerConfig"\n'
                                                     "}"
                                                 )
@@ -1554,7 +1554,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -1652,7 +1652,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -1815,7 +1815,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -1963,7 +1963,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -2053,7 +2053,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -2156,7 +2156,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -2313,7 +2313,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_UNSPECIFIED),
                     "epp-role": _epp_role(ready=fnv1.READY_UNSPECIFIED),
@@ -2405,7 +2405,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2497,7 +2497,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_UNSPECIFIED,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2586,7 +2586,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2668,7 +2668,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2753,7 +2753,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2835,7 +2835,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -2920,7 +2920,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),

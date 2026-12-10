@@ -20,7 +20,7 @@ import json
 
 import pytest
 
-from e2e import gateway
+from e2e import gateway, kube, wait
 
 
 def test_chat_completion(serving: gateway.Serving, control_plane_client: gateway.Client) -> None:
@@ -86,6 +86,77 @@ def test_streaming(serving: gateway.Serving, control_plane_client: gateway.Clien
     chunks = [json.loads(f) for f in frames[:-1]]
     assert {c["object"] for c in chunks} == {"chat.completion.chunk"}
     assert "one two" in "".join(c["choices"][0]["delta"].get("content", "") for c in chunks)
+
+
+# The size of the audio a transcription test uploads: over 1MiB, so the body
+# reaches the gateways and the picker in several chunks.
+AUDIO_BYTES = 2 << 20
+
+# The endpoint picker pods of the ModelDeployment the tests route to.
+PICKER_SELECTOR = "modelplane.ai/deployment=mock-demo,modelplane.ai/role=picker"
+
+
+def make_audio(c: gateway.Client) -> str:
+    """Write AUDIO_BYTES of random bytes to /tmp/audio.wav in the client's pod, and return their sha256.
+
+    Random bytes stand in for the audio, so a hop that re-encodes the body as
+    text or cuts it short changes the digest the engine reports.
+    """
+    made = c.cluster.exec(
+        c.pod,
+        c.namespace,
+        ["sh", "-c", f"head -c {AUDIO_BYTES} /dev/urandom > /tmp/audio.wav && sha256sum /tmp/audio.wav"],
+    )
+    assert made.code == 0, made
+    return made.stdout.split()[0]
+
+
+def transcribe(serving: gateway.Serving, c: gateway.Client) -> gateway.Response:
+    """Send /tmp/audio.wav in the client's pod as a multipart transcription request."""
+    return c.request(
+        f"{serving.openai}/audio/transcriptions",
+        gateway.BEARER,
+        form={"model": serving.model},
+        files={"file": "/tmp/audio.wav"},
+    )
+
+
+def test_transcription(serving: gateway.Serving, control_plane_client: gateway.Client) -> None:
+    """A multipart transcription request reaches the engine with its audio intact (#692)."""
+    digest = make_audio(control_plane_client)
+    r = transcribe(serving, control_plane_client)
+    assert r.status == 200, r
+    assert r.json() == {"text": f"Heard {AUDIO_BYTES} bytes, sha256 {digest}"}
+
+
+def test_transcription_after_picker_restart(
+    serving: gateway.Serving, control_plane_client: gateway.Client, workload: kube.Cluster
+) -> None:
+    """Transcription requests reach the engine intact straight after the picker's pods restart."""
+    old = workload.core.list_pod_for_all_namespaces(
+        label_selector=PICKER_SELECTOR, _request_timeout=kube.TIMEOUT_SECONDS
+    ).items
+    assert old, f"no picker pods match {PICKER_SELECTOR}"
+    for pod in old:
+        workload.core.delete_namespaced_pod(
+            pod.metadata.name, pod.metadata.namespace, _request_timeout=kube.TIMEOUT_SECONDS
+        )
+    gone = {pod.metadata.name for pod in old}
+
+    def replaced() -> None:
+        pods = workload.core.list_pod_for_all_namespaces(
+            label_selector=PICKER_SELECTOR, _request_timeout=kube.TIMEOUT_SECONDS
+        ).items
+        assert not {p.metadata.name for p in pods} & gone, "an old picker pod is still there"
+        ready = [p for p in pods if any(c.type == "Ready" and c.status == "True" for c in p.status.conditions or [])]
+        assert len(ready) == len(old), f"{len(ready)} of {len(old)} new picker pods are Ready"
+
+    wait.until(replaced, timeout=3 * 60, what="the picker's pods to be replaced", retry=kube.RETRY)
+
+    digest = make_audio(control_plane_client)
+    got = [transcribe(serving, control_plane_client) for _ in range(8)]
+    want = [(200, {"text": f"Heard {AUDIO_BYTES} bytes, sha256 {digest}"})] * len(got)
+    assert [(r.status, r.json() if r.status == 200 else r.body) for r in got] == want
 
 
 @dataclasses.dataclass

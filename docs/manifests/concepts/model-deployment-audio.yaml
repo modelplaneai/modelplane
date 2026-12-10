@@ -1,0 +1,61 @@
+# A ModelDeployment serving Cohere Transcribe 2, a 2B speech-to-text model, on
+# one NVIDIA L40S. It's a model plus engine flags like any other: Unified
+# serving routes OpenAI's /v1/audio/transcriptions to it through llm-d's
+# endpoint picker, which reads the model from the multipart form and forwards
+# the audio unchanged.
+#
+# The image is vLLM's build for this model, and the args and env are the ones
+# its model card gives, tuned for many concurrent requests. The engine takes
+# clips up to 700MB, but the default picker answers a request body over 32MiB
+# with 413; a larger upload needs a picker with a higher --max-request-body-size
+# in serving.endpointPicker. A ModelService that selects the deployment exposes
+# it to callers:
+#
+#   curl "$OPENAI/audio/transcriptions" -H "authorization: Bearer $KEY" \
+#     -F model=ml-team/cohere-transcribe -F language=en -F file=@speech.wav
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: cohere-transcribe
+  namespace: ml-team
+spec:
+  replicas: 1
+  template:
+    spec:
+      engines:
+      - name: cohere-transcribe
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 1
+              selectors:
+              - cel: device.attributes["gpu.nvidia.com"].architecture == "Ada Lovelace"
+          template:
+            spec:
+              containers:
+              - name: engine
+                # vLLM's build for this model carries no release tag, so it's pinned
+                # by digest.
+                image: vllm/vllm-openai:cohere-asr-v2@sha256:e9017cae8e0c7ef40f68fe4dd811b355a327fb88bf5d0449b9e6d5f4b3480901
+                args:
+                - --model=CohereLabs/cohere-transcribe-2.0-vllm
+                - --served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)
+                - --trust-remote-code
+                - --max-num-seqs=1024
+                - --max-num-batched-tokens=16384
+                - --gpu-memory-utilization=0.9
+                - '--kernel-config={"ir_op_priority":{"rms_norm":["vllm_c","native"],"fused_add_rms_norm":["vllm_c","native"]}}'
+                - '--compilation-config={"custom_ops":["none","+rotary_embedding","+silu_and_mul"],"max_cudagraph_capture_size":1024,"decode_cudagraph_capture_request_sizes":[1,2,4,8,16,24,32,48,64,96,128,192,256,384,512,768,1024]}'
+                env:
+                - name: VLLM_USE_V2_MODEL_RUNNER
+                  value: "1"
+                - name: VLLM_MAX_AUDIO_PREPROCESS_WORKERS
+                  value: "3"
+                - name: VLLM_MAX_AUDIO_DECODE_DURATION_S
+                  value: "4000"
+                - name: VLLM_MAX_AUDIO_CLIP_FILESIZE_MB
+                  value: "700"
+                - name: VLLM_MAX_AUDIO_DECODE_BYTES
+                  value: "536870912"

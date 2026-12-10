@@ -35,9 +35,10 @@ Two Modelplane primitives make it cloud-free:
   DRA allocation path runs. (A claimable device is required: the fleet scheduler
   rejects an engine whose only device is `Synthetic`.)
 
-The engine is a **mock server** (a few lines of Python) that answers both
-`/v1/chat/completions` (OpenAI) and `/v1/messages` (Anthropic), the way a vLLM
-server exposes both, so the pod goes Ready without a real model or GPU.
+The engine is a **mock server** (a few lines of Python) that answers
+`/v1/chat/completions` and multipart `/v1/audio/transcriptions` (OpenAI) and
+`/v1/messages` (Anthropic), the way a vLLM server exposes them, so the pod goes
+Ready without a real model or GPU.
 
 ## What this does and does not test
 

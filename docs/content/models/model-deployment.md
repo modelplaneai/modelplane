@@ -367,5 +367,8 @@ kubectl describe modelreplica -n ml-team -l modelplane.ai/deployment=<name>
 {{< tab "Disaggregated" >}}
 {{< manifests "concepts/model-deployment-disaggregated.yaml" >}}
 {{< /tab >}}
+{{< tab "Audio" >}}
+{{< manifests "concepts/model-deployment-audio.yaml" >}}
+{{< /tab >}}
 {{< /tabs >}}
 <!-- vale write-good.Passive = YES -->

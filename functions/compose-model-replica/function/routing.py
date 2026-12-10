@@ -66,7 +66,7 @@ def _namespace(meta: metav1.ObjectMeta | None) -> str:
 
 
 # The picker image a replica runs when it doesn't set serving.router.
-_EPP_IMAGE = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0"
+_EPP_IMAGE = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0"
 
 # The picker's gRPC ports: ext-proc for the gateway, and the health service its
 # readiness probe calls. Every picker serves these, whatever it's called with.
@@ -125,20 +125,28 @@ _LABEL_ROLE = "llm-d.ai/role"
 # and queue depth, with no prefill/decode split. A single schedulingProfile makes
 # the EPP fall back to its SingleProfileHandler, and prefix-cache-scorer still
 # needs approx-prefix-cache-producer to populate the prefix-match attribute it
-# scores on. The producer pins autoTune: false and blockSizeTokens, because its
-# autoTune default leaves the block size 0 and never populates that attribute,
-# and blockSizeTokens follows the engine's KV block size (#179), at least
-# _MIN_BLOCK_SIZE_TOKENS. maxPrefixTokensToMatch is the producer's only match
-# cap: llm-d-router v0.9.0 defaults it to 131072 and, while it's above 0, ignores
-# maxPrefixBlocksToMatch (approximateprefix/types.go L133-L153, plugin.go
-# L178-L181). Rendering the default explicitly keeps the config the picker
+# scores on. The producer pins autoTune: false, so it runs with the
+# blockSizeTokens and lruCapacityPerServer written here rather than ones it
+# derives from the engine's scraped KV cache metrics (llm-d-router v1.1.0
+# approximateprefix/plugin.go L906-L941, L968-L982). blockSizeTokens follows
+# the engine's KV block size (#179), at least _MIN_BLOCK_SIZE_TOKENS.
+# maxPrefixTokensToMatch is the producer's only match cap: v1.1.0 defaults it to
+# 131072 and, while it's above 0, ignores the deprecated maxPrefixBlocksToMatch
+# (approximateprefix/types.go L178-L182, L214-L222, plugin.go L984-L1000).
+# Rendering the default explicitly keeps the config the picker
 # reports equal to the one it runs. The producer hashes only that many leading
 # tokens of a prompt, so two prompts that agree that far look the same to it.
 # prefix-cache-scorer is weighted 2 to queue-scorer's 1: cache locality
 # dominates placement until queue depths diverge, when the queue score breaks
-# the tie. It's a starting default, not a tuned one.
+# the tie. It's a starting default, not a tuned one. The config sets no
+# requestHandler.parsers, so the picker runs its default set
+# (config/loader/defaults.go L302-L333): openai-parser, which claims the OpenAI
+# paths including audio/transcriptions and audio/translations and forwards
+# their multipart body unchanged (parsers/openai/openai.go L127-L148,
+# L914-L944, requestcontrol/director.go L752-L775), then parsers for other
+# APIs, then passthrough-parser for any path none of them claims.
 _UNIFIED_EPP_CONFIG_TEMPLATE = """\
-apiVersion: llm-d.ai/v1alpha1
+apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: approx-prefix-cache-producer

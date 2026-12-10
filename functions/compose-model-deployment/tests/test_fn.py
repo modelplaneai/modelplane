@@ -2218,7 +2218,7 @@ COMPOSE_CASES = [
                                 "containers": [
                                     {
                                         "name": "epp",
-                                        "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                        "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                         "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
                                     }
                                 ]
@@ -2228,7 +2228,7 @@ COMPOSE_CASES = [
                     },
                     sidecar={
                         "name": "sidecar",
-                        "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0",
+                        "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
                         "args": ["--kv-connector=nixlv2"],
                         "ports": [{"containerPort": 8000}],
                     },
@@ -2273,7 +2273,7 @@ COMPOSE_CASES = [
                                     "containers": [
                                         {
                                             "name": "epp",
-                                            "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                                            "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
                                             "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
                                         }
                                     ]
@@ -2286,7 +2286,7 @@ COMPOSE_CASES = [
                         },
                         sidecar={
                             "name": "sidecar",
-                            "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v0.9.0",
+                            "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
                             "args": ["--kv-connector=nixlv2"],
                             "ports": [{"containerPort": 8000}],
                         },
