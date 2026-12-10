@@ -84,7 +84,7 @@ class IpConfigurationItem(BaseModel):
 class ContainerNetworkInterface(BaseModel):
     ipConfiguration: list[IpConfigurationItem] | None = None
     """
-    One or more ip_configuration blocks as documented below.
+    One or more ip_configuration blocks as defined below.
     """
     name: str | None = None
     """
@@ -130,7 +130,7 @@ class ResourceGroupNameSelector(BaseModel):
 class ForProvider(BaseModel):
     containerNetworkInterface: ContainerNetworkInterface | None = None
     """
-    A container_network_interface block as documented below.
+    A container_network_interface block as defined below.
     """
     location: str | None = None
     """
@@ -157,7 +157,7 @@ class ForProvider(BaseModel):
 class InitProvider(BaseModel):
     containerNetworkInterface: ContainerNetworkInterface | None = None
     """
-    A container_network_interface block as documented below.
+    A container_network_interface block as defined below.
     """
     location: str | None = None
     """
@@ -245,7 +245,7 @@ class IpConfigurationItemModel(BaseModel):
 class AtProvider(BaseModel):
     containerNetworkInterface: ContainerNetworkInterface | None = None
     """
-    A container_network_interface block as documented below.
+    A container_network_interface block as defined below.
     """
     containerNetworkInterfaceIds: list[str] | None = None
     """

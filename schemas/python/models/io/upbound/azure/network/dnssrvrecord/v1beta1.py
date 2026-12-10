@@ -103,7 +103,7 @@ class ZoneNameSelector(BaseModel):
 class ForProvider(BaseModel):
     record: list[RecordItem] | None = None
     """
-    A list of values that make up the SRV record. Each record block supports fields documented below.
+    A list of values that make up the SRV record. Each record block supports fields defined below.
     """
     resourceGroupName: str | None = None
     """
@@ -142,7 +142,7 @@ class ForProvider(BaseModel):
 class InitProvider(BaseModel):
     record: list[RecordItem] | None = None
     """
-    A list of values that make up the SRV record. Each record block supports fields documented below.
+    A list of values that make up the SRV record. Each record block supports fields defined below.
     """
     tags: dict[str, str] | None = None
     """
@@ -245,7 +245,7 @@ class AtProvider(BaseModel):
     """
     record: list[RecordItem] | None = None
     """
-    A list of values that make up the SRV record. Each record block supports fields documented below.
+    A list of values that make up the SRV record. Each record block supports fields defined below.
     """
     resourceGroupName: str | None = None
     """

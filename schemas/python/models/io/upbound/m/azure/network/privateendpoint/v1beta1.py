@@ -210,6 +210,10 @@ class ForProvider(BaseModel):
     """
     One or more ip_configuration blocks as defined below. This allows a static IP address to be set for this Private Endpoint, otherwise an address is dynamically allocated from the Subnet.
     """
+    ipVersionType: str | None = None
+    """
+    The IP version type for the Private Endpoint. Possible values are IPv4, IPv6, and DualStack. Defaults to IPv4.
+    """
     location: str | None = None
     """
     The supported Azure location where the resource exists. Changing this forces a new resource to be created.
@@ -264,6 +268,10 @@ class InitProvider(BaseModel):
     ipConfiguration: list[IpConfigurationItem] | None = None
     """
     One or more ip_configuration blocks as defined below. This allows a static IP address to be set for this Private Endpoint, otherwise an address is dynamically allocated from the Subnet.
+    """
+    ipVersionType: str | None = None
+    """
+    The IP version type for the Private Endpoint. Possible values are IPv4, IPv6, and DualStack. Defaults to IPv4.
     """
     location: str | None = None
     """
@@ -437,6 +445,14 @@ class PrivateDnsZoneGroupModel(BaseModel):
 
 
 class PrivateServiceConnectionModel(BaseModel):
+    actionRequired: str | None = None
+    """
+    Indicates if changes on the service provider require any updates on the consumer.
+    """
+    description: str | None = None
+    """
+    The reason for approval/rejection of the connection.
+    """
     isManualConnection: bool | None = None
     """
     Does the Private Endpoint require Manual Approval from the remote resource owner? Changing this forces a new resource to be created.
@@ -460,6 +476,10 @@ class PrivateServiceConnectionModel(BaseModel):
     requestMessage: str | None = None
     """
     A message passed to the owner of the remote resource when the private endpoint attempts to establish the connection to the remote resource. The provider allows a maximum request message length of 140 characters, however the request message maximum length is dependent on the service the private endpoint is connected to. Only valid if is_manual_connection is set to true.
+    """
+    status: str | None = None
+    """
+    The status of the connection between the service consumer and provider.
     """
     subresourceNames: list[str] | None = None
     """
@@ -487,6 +507,10 @@ class AtProvider(BaseModel):
     ipConfiguration: list[IpConfigurationItem] | None = None
     """
     One or more ip_configuration blocks as defined below. This allows a static IP address to be set for this Private Endpoint, otherwise an address is dynamically allocated from the Subnet.
+    """
+    ipVersionType: str | None = None
+    """
+    The IP version type for the Private Endpoint. Possible values are IPv4, IPv6, and DualStack. Defaults to IPv4.
     """
     location: str | None = None
     """

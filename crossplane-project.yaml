@@ -193,13 +193,13 @@ spec:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-azure-containerservice
-      version: v2.8.5
+      version: v3.0.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-azure-network
-      version: v2.8.5
+      version: v3.0.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1

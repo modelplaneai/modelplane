@@ -197,7 +197,7 @@ class SuccessThreshold(BaseModel):
 class TcpConfiguration(BaseModel):
     destinationPortBehavior: str | None = None
     """
-    The destination port behavior for the TCP connection. Possible values are None and ListenIfAvailable.
+    The destination port behaviour for the TCP connection. Possible values are None and ListenIfAvailable.
     """
     port: float | None = None
     """
