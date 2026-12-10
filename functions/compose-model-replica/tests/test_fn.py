@@ -640,8 +640,8 @@ def _epp_role(*, ready: fnv1.Ready) -> fnv1.Resource:
                                     "verbs": ["get", "watch", "list"],
                                 },
                                 {
-                                    "apiGroups": ["inference.networking.x-k8s.io"],
-                                    "resources": ["inferenceobjectives"],
+                                    "apiGroups": ["llm-d.ai"],
+                                    "resources": ["inferenceobjectives", "inferencemodelrewrites"],
                                     "verbs": ["get", "watch", "list"],
                                 },
                             ],

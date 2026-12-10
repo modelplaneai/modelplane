@@ -388,8 +388,8 @@ def _epp_role(*, name: str) -> dict:
                             "verbs": ["get", "watch", "list"],
                         },
                         {
-                            "apiGroups": ["inference.networking.x-k8s.io"],
-                            "resources": ["inferenceobjectives"],
+                            "apiGroups": ["llm-d.ai"],
+                            "resources": ["inferenceobjectives", "inferencemodelrewrites"],
                             "verbs": ["get", "watch", "list"],
                         },
                     ],

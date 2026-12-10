@@ -171,7 +171,7 @@ engines:
         - name: sidecar              # the sidecar, on port 8000
           image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
           args:
-          - --secure-proxy=false
+          - --secure-serving=false
           - --kv-connector=nixlv2    # matches the engine's connector
           - --model-server-port=8001
           ports:
@@ -458,7 +458,7 @@ spec:
               - name: sidecar
                 image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
                 args:
-                - --secure-proxy=false
+                - --secure-serving=false
                 - --kv-connector=sglang
                 - --model-server-port=8001
                 ports:
@@ -511,7 +511,7 @@ users. A `PrefillDecode` deployment names its router on any stack.
 
 ### More container fields
 
-Containers can't mount volumes. The sidecar runs with `--secure-proxy=false`,
+Containers can't mount volumes. The sidecar runs with `--secure-serving=false`,
 because `--cert-path` has nothing to point at. The API
 can add `volumeMounts` to all containers at once, and `securityContext` with
 it.

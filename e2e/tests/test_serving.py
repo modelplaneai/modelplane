@@ -132,7 +132,17 @@ def test_transcription(serving: gateway.Serving, control_plane_client: gateway.C
 def test_transcription_after_picker_restart(
     serving: gateway.Serving, control_plane_client: gateway.Client, workload: kube.Cluster
 ) -> None:
-    """Transcription requests reach the engine intact straight after the picker's pods restart."""
+    """Transcription requests reach the engine intact straight after the picker's pods restart.
+
+    Restarting the pickers checks that new pickers serve multipart uploads at
+    once. It can also make the InferenceGateway retry an upload, which it does
+    on resets, connect failures, 429 and 503, and #731 suspects retries of
+    breaking the multipart boundary. About one upload in four fails straight
+    after the restart, so the test sends 8, which catch it in about nine runs
+    in ten. A response whose body has
+    `multipart: NextPart` is #731, and the test xfails on it rather than
+    failing. Any other mismatch fails. Drop the xfail once #731 is fixed.
+    """
     old = workload.core.list_pod_for_all_namespaces(
         label_selector=PICKER_SELECTOR, _request_timeout=kube.TIMEOUT_SECONDS
     ).items
@@ -155,6 +165,8 @@ def test_transcription_after_picker_restart(
 
     digest = make_audio(control_plane_client)
     got = [transcribe(serving, control_plane_client) for _ in range(8)]
+    if any(r.status != 200 and "multipart: NextPart" in r.body for r in got):
+        pytest.xfail("#731")
     want = [(200, {"text": f"Heard {AUDIO_BYTES} bytes, sha256 {digest}"})] * len(got)
     assert [(r.status, r.json() if r.status == 200 else r.body) for r in got] == want
 

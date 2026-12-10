@@ -128,14 +128,22 @@ _LABEL_ROLE = "llm-d.ai/role"
 # scores on. The producer pins autoTune: false, so it runs with the
 # blockSizeTokens and lruCapacityPerServer written here rather than ones it
 # derives from the engine's scraped KV cache metrics (llm-d-router v1.1.0
-# approximateprefix/plugin.go L906-L941, L968-L982). blockSizeTokens follows
-# the engine's KV block size (#179), at least _MIN_BLOCK_SIZE_TOKENS.
+# approximateprefix/plugin.go L906-L941, L968-L982). autoTune is v1.1.0's
+# default, but turning it on changes the block size and index capacity of
+# every Unified replica, so it stays off until #732 checks it.
+# blockSizeTokens follows the engine's KV block size (#179), at least
+# _MIN_BLOCK_SIZE_TOKENS.
 # maxPrefixTokensToMatch is the producer's only match cap: v1.1.0 defaults it to
 # 131072 and, while it's above 0, ignores the deprecated maxPrefixBlocksToMatch
 # (approximateprefix/types.go L178-L182, L214-L222, plugin.go L984-L1000).
 # Rendering the default explicitly keeps the config the picker
 # reports equal to the one it runs. The producer hashes only that many leading
 # tokens of a prompt, so two prompts that agree that far look the same to it.
+# The picker adds its default saturation detector to the profile as a filter
+# (config/loader/defaults.go L373-L392). It drops an engine with 5 or more
+# waiting requests, KV cache use of 0.8 or more, or metrics older than 200ms,
+# unless that drops them all (saturationdetector/utilization/config.go
+# L30-L38, detector.go L274-L300). Among the engines left,
 # prefix-cache-scorer is weighted 2 to queue-scorer's 1: cache locality
 # dominates placement until queue depths diverge, when the queue score breaks
 # the tie. It's a starting default, not a tuned one. The config sets no
@@ -561,11 +569,13 @@ def _epp_objects(
                 "resources": ["inferencepools"],
                 "verbs": ["get", "watch", "list"],
             },
-            # The picker also watches InferenceObjectives (GIE x-k8s.io group);
-            # without this rule it logs a forbidden error.
+            # llm-d-router v1.1.0 watches InferenceObjectives and
+            # InferenceModelRewrites under llm-d.ai when their CRDs exist, as
+            # upstream's chart grants (config/charts/llm-d-router-gateway/
+            # templates/rbac.yaml).
             {
-                "apiGroups": ["inference.networking.x-k8s.io"],
-                "resources": ["inferenceobjectives"],
+                "apiGroups": ["llm-d.ai"],
+                "resources": ["inferenceobjectives", "inferencemodelrewrites"],
                 "verbs": ["get", "watch", "list"],
             },
         ],
