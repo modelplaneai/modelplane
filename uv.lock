@@ -9,7 +9,6 @@ resolution-markers = [
 [manifest]
 members = [
     "compose-aks-cluster",
-    "compose-capacity-reservation",
     "compose-civo-cluster",
     "compose-coreweave-cluster",
     "compose-data-resource",
@@ -280,25 +279,6 @@ wheels = [
 name = "compose-aks-cluster"
 version = "0.0.0"
 source = { editable = "functions/compose-aks-cluster" }
-dependencies = [
-    { name = "click" },
-    { name = "crossplane-function-sdk-python" },
-    { name = "crossplane-models" },
-    { name = "grpcio" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "click", specifier = ">=8.1.0" },
-    { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
-    { name = "crossplane-models", editable = "schemas/python" },
-    { name = "grpcio", specifier = ">=1.73.1" },
-]
-
-[[package]]
-name = "compose-capacity-reservation"
-version = "0.0.0"
-source = { editable = "functions/compose-capacity-reservation" }
 dependencies = [
     { name = "click" },
     { name = "crossplane-function-sdk-python" },

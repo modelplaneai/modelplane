@@ -46,8 +46,8 @@ def _to_dict(msg: message.Message) -> dict:
 
 COMPOSE_CASES = [
     Case(
-        name="DRAGPU",
-        reason="An InferenceClass describing one DRA GPU is ready and Accepted, with an empty status.",
+        name="DataResource",
+        reason="The function reads nothing from the XR, so this InferenceClass stands for every kind of data resource, which is Accepted and ready.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=fnv1.Resource(
@@ -74,10 +74,7 @@ COMPOSE_CASES = [
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=fnv1.Resource(
-                    resource=resource.dict_to_struct({"status": {}}),
-                    ready=fnv1.READY_TRUE,
-                ),
+                composite=fnv1.Resource(ready=fnv1.READY_TRUE),
             ),
             context=structpb.Struct(),
             conditions=[
@@ -94,6 +91,6 @@ COMPOSE_CASES = [
 
 @pytest.mark.parametrize("case", COMPOSE_CASES, ids=lambda case: case.name)
 def test_compose(case: Case) -> None:
-    """RunFunction marks the InferenceClass ready."""
+    """RunFunction accepts a data resource and marks it ready."""
     got = asyncio.run(fn.FunctionRunner().RunFunction(case.req, None))
     assert _to_dict(got) == _to_dict(case.want), case.reason

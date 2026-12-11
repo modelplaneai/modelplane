@@ -12,18 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compose an InferenceClass.
+"""Compose a data resource.
 
-InferenceClass is a data resource: it describes hardware (devices) and
-optionally how to provision it (provisioning). It has no composed
-children. This function just marks the XR Ready.
+A data resource is an XR that exists to be read, such as an InferenceClass,
+which describes the hardware of a node. It composes nothing, but Crossplane
+requires a Composition to run at least one function. This function reads
+nothing from the XR, so one serves every kind of data resource: it accepts the
+XR and marks it ready.
 """
 
 import grpc
 from crossplane.function import logging, resource, response
 from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from crossplane.function.proto.v1 import run_function_pb2_grpc as grpcv1
-from models.ai.modelplane.inferenceclass import v1alpha1
 
 
 class FunctionRunner(grpcv1.FunctionRunnerServiceServicer):
@@ -42,7 +43,6 @@ class FunctionRunner(grpcv1.FunctionRunnerServiceServicer):
 
         rsp = response.to(req)
 
-        resource.update_status(rsp.desired.composite, v1alpha1.Status())
         response.set_conditions(rsp, resource.Condition(typ="Accepted", status="True", reason="Available"))
         rsp.desired.composite.ready = fnv1.READY_TRUE
 
