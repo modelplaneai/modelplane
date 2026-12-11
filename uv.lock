@@ -12,9 +12,9 @@ members = [
     "compose-capacity-reservation",
     "compose-civo-cluster",
     "compose-coreweave-cluster",
+    "compose-data-resource",
     "compose-eks-cluster",
     "compose-gke-cluster",
-    "compose-inference-class",
     "compose-inference-cluster",
     "compose-inference-gateway",
     "compose-metric-mapping",
@@ -353,6 +353,25 @@ requires-dist = [
 ]
 
 [[package]]
+name = "compose-data-resource"
+version = "0.0.0"
+source = { editable = "functions/compose-data-resource" }
+dependencies = [
+    { name = "click" },
+    { name = "crossplane-function-sdk-python" },
+    { name = "crossplane-models" },
+    { name = "grpcio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "click", specifier = ">=8.1.0" },
+    { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
+    { name = "crossplane-models", editable = "schemas/python" },
+    { name = "grpcio", specifier = ">=1.73.1" },
+]
+
+[[package]]
 name = "compose-eks-cluster"
 version = "0.0.0"
 source = { editable = "functions/compose-eks-cluster" }
@@ -375,25 +394,6 @@ requires-dist = [
 name = "compose-gke-cluster"
 version = "0.0.0"
 source = { editable = "functions/compose-gke-cluster" }
-dependencies = [
-    { name = "click" },
-    { name = "crossplane-function-sdk-python" },
-    { name = "crossplane-models" },
-    { name = "grpcio" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "click", specifier = ">=8.1.0" },
-    { name = "crossplane-function-sdk-python", specifier = ">=0.14.0" },
-    { name = "crossplane-models", editable = "schemas/python" },
-    { name = "grpcio", specifier = ">=1.73.1" },
-]
-
-[[package]]
-name = "compose-inference-class"
-version = "0.0.0"
-source = { editable = "functions/compose-inference-class" }
 dependencies = [
     { name = "click" },
     { name = "crossplane-function-sdk-python" },

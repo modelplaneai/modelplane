@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the compose-inference-class function."""
+"""Tests for the compose-data-resource function."""
 
 import asyncio
 import dataclasses
@@ -31,7 +31,7 @@ from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
 @dataclasses.dataclass
 class Case:
-    """A test case for compose-inference-class."""
+    """A test case for compose-data-resource."""
 
     name: str
     reason: str
