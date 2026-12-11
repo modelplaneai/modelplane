@@ -1,0 +1,28 @@
+{
+  "name": "ExplicitLauncherWins",
+  "reason": "Native launch flags describe the engine rather than setup commands, and generated runtime arguments preserve phase and model metadata.",
+  "container": {
+    "name": "engine",
+    "image": "example/vllm-utils:1",
+    "command": [
+      "sglang-server"
+    ],
+    "args": [
+      "--grpc-port=30001"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "sglang",
+      "grpc_port": 30001,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001"
+    ],
+    "system_port": 9090
+  }
+}

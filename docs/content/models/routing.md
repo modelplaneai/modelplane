@@ -1,7 +1,7 @@
 ---
 title: Configure Routing
 weight: 15
-description: Write the endpoint picker and the prefill/decode sidecar for your engines.
+description: Configure llm-d routing or use the generated Dynamo frontend.
 ---
 <!-- vale write-good.Passive = NO -->
 **API:** [`modelplane.ai/v1alpha1` · ModelDeployment]({{< ref "/reference/modeldeployments" >}})
@@ -17,7 +17,7 @@ This page uses these terms:
 | The sidecar | A container in each decode pod that sends the prefill half of a request to the prefill pod the picker chose |
 | KV connector | The engine setting that moves the KV cache between pods, such as vLLM's `NixlConnector` |
 
-How much you write depends on the serving mode:
+On Standard clusters, how much you write depends on the serving mode:
 
 - **`Unified`.** Modelplane routes your deployment with llm-d's endpoint
   picker, which picks a pod by prefix cache and load. You don't write anything.
@@ -29,6 +29,25 @@ How much you write depends on the serving mode:
   rejects a `PrefillDecode` deployment without `router` and `endpointPicker`.
   It warns when the decode pod has no container beside the engine, but it
   can't tell whether that container is the sidecar.
+
+## Dynamo routing
+
+Set `serving.router: Dynamo` to place the deployment only on Dynamo clusters.
+Modelplane generates the frontend and injects a runtime init sidecar beside
+native vLLM or SGLang serving engines. Supply native engine templates with a
+gRPC listener, not Dynamo runtime containers. The API omits a Dynamo-specific configuration block.
+
+```yaml {nocopy=true}
+serving:
+  mode: PrefillDecode
+  router: Dynamo
+```
+
+Do not set `serving.endpointPicker` with this router; admission rejects the
+combination. Explicit `EndpointPicker` routing requires a Standard cluster.
+Without a router, Unified keeps the selected cluster stack's default: llm-d's
+picker on Standard, or the generated frontend on Dynamo. PrefillDecode requires
+an explicit router; the Standard path below retains its authored configuration.
 
 ## What you write for prefill/decode
 
@@ -216,8 +235,8 @@ don't need the label.
 
 ## Ports
 
-A serving pod receives requests on the serving port, which is 8000 unless you
-set `serving.port`. The engine's port named `http` is where Modelplane checks
+On Standard, a serving pod receives requests on port 8000 unless you set
+`serving.port`. The engine's port named `http` is where Modelplane checks
 the engine's health and the collector reads its metrics. It defaults to the
 serving port, so an engine alone in its pod declares nothing.
 

@@ -13,7 +13,7 @@ An SGLang prefill/decode deployment gets a router it can't use, and reports
 Ready while it rejects requests ([#502](https://github.com/modelplaneai/modelplane/issues/502)). Each new KV transfer format needs a
 Modelplane release.
 
-I propose the user writes the router for prefill/decode serving:
+On Standard, I propose the user writes the router for prefill/decode serving:
 
 - `serving.router: EndpointPicker` hands the routing to the user. They write
   the endpoint picker's container and configuration in `serving.endpointPicker`,
@@ -139,9 +139,11 @@ This design doesn't cover:
 
 ## Proposal
 
-The API changes in three places:
+The following authored-routing proposal applies to Standard clusters. The
+[Dynamo extension](#dynamo) below describes generated frontend and runtime
+sidecars. On Standard, the API changes in three places:
 
-1. `serving.router` names the router the user writes. Its one value is
+1. `serving.router` names the router the user writes. On Standard its value is
    `EndpointPicker`. It's required under `PrefillDecode` and optional under
    `Unified`.
 2. `serving.endpointPicker` sets the picker's pod template and its
@@ -220,7 +222,7 @@ readiness probe.
 
 ### Unified serving
 
-A `Unified` deployment that doesn't set `router` gets llm-d's picker with
+On Standard, a `Unified` deployment that doesn't set `router` gets llm-d's picker with
 Modelplane's default configuration. The configuration reads the block size from
 `--block-size` or `--page-size`, and uses at least 64, the smallest llm-d's
 picker uses. A `Unified` deployment can set `router: EndpointPicker` with its
@@ -228,12 +230,17 @@ own picker to tune it.
 
 ### Placement
 
-`router: EndpointPicker` runs only on a cluster that composes an InferencePool
-for a picker the user names. Every cluster does, on either serving stack, so
-placement doesn't need to check. Stack-aware placement ([#418](https://github.com/modelplaneai/modelplane/issues/418)) adds an
-`InferenceCluster.status.routers` list of the routers a cluster can compose,
-places a deployment that sets `router` only on clusters that list it, and
-reports `ReplicasScheduled=False` when none qualify.
+Explicit `router: EndpointPicker` requires a Standard cluster. Explicit
+`router: Dynamo` requires a Dynamo cluster with its operator. Placement applies
+these requirements to new and retained replicas and reports
+`ReplicasScheduled=False` when no compatible cluster qualifies.
+
+Unified with no router remains eligible on either stack and uses its default:
+llm-d's picker on Standard or the generated frontend on Dynamo. That does not
+make an HTTP-only native template compatible with Dynamo's gRPC interface.
+
+Router availability follows the cluster stack: `Dynamo` provides the generated
+frontend, and `Standard` provides the user-authored endpoint picker.
 
 ### The endpoint picker
 
@@ -501,13 +508,18 @@ These router settings must match the engines:
 
 ### Dynamo
 
-A cluster that composes a DynamoGraphDeployment would route `Unified`
-deployments with Dynamo by default. Dynamo 1.5's own picker reads `DYN_*`
-environment variables, which a picker template can set. Its prefill/decode runs
-a Dynamo frontend in the worker pods rather than the llm-d sidecar, so
-prefill/decode on Dynamo needs its own `router` value. A `Unified` deployment keeps the
-unchanged API that [serving stacks](./serving-stacks.md) promises Dynamo
-users. A `PrefillDecode` deployment names its router on any stack.
+`serving.router: Dynamo` selects Dynamo clusters. Modelplane generates the
+frontend and injects a matching runtime sidecar for native vLLM, SGLang or TensorRT-LLM engines
+with a gRPC listener. The frontend handles Unified and PrefillDecode traffic.
+No EPP configuration or `serving.dynamo` block is accepted. Native engine
+launches remain authored; backend and gRPC detection happen during lowering.
+Only TensorRT-LLM Workers declaring a gRPC listener get a telemetry sidecar;
+compute-only Workers have none.
+
+PrefillDecode requires an explicit router. `EndpointPicker` and its existing
+configuration require Standard; Dynamo uses its generated frontend. Unified
+with no router uses the selected cluster stack's default routing. This does not
+make an existing llm-d disaggregation proxy/configuration portable to Dynamo.
 
 ### More container fields
 

@@ -1,0 +1,235 @@
+{
+  "name": "StandardCachedStandalone",
+  "reason": "Standard workloads preserve their native launches and cache mounts without Dynamo runtime injection.",
+  "replica": {
+    "metadata": {
+      "labels": null,
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 1,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Standalone",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "args": [],
+                      "image": "vllm/vllm-openai:latest",
+                      "name": "engine"
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "modelCacheRef": {
+        "name": "qwen"
+      },
+      "serving": null
+    }
+  },
+  "provider_config": "cluster-a-pc",
+  "cluster_stack": "Standard",
+  "want": {
+    "workload-native-main": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "DeriveFromCelQuery",
+          "celQuery": "has(object.status) && has(object.status.conditions) && object.status.conditions.exists(c, c.type == \"Available\" && c.status == \"True\") && has(object.status.readyReplicas) && object.status.readyReplicas >= object.spec.replicas && has(object.status.observedGeneration) && object.status.observedGeneration == object.metadata.generation && has(object.status.updatedReplicas) && object.status.updatedReplicas >= object.spec.replicas && has(object.status.replicas) && object.status.replicas == object.status.updatedReplicas"
+        },
+        "watch": true,
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+              "name": "r-main-bb4e3",
+              "namespace": "mp-ml-team-51733"
+            },
+            "spec": {
+              "replicas": 1,
+              "selector": {
+                "matchLabels": {
+                  "modelplane.ai/workload": "r-main-bb4e3"
+                }
+              },
+              "strategy": {
+                "type": "RollingUpdate",
+                "rollingUpdate": {
+                  "maxSurge": 0,
+                  "maxUnavailable": 1
+                }
+              },
+              "template": {
+                "metadata": {
+                  "labels": {
+                    "modelplane.ai/engine": "main",
+                    "modelplane.ai/role": "Standalone",
+                    "modelplane.ai/serving": "r",
+                    "modelplane.ai/workload": "r-main-bb4e3"
+                  }
+                },
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "vllm/vllm-openai:latest",
+                      "ports": [
+                        {
+                          "name": "http",
+                          "containerPort": 8000
+                        }
+                      ],
+                      "volumeMounts": [
+                        {
+                          "name": "dshm",
+                          "mountPath": "/dev/shm"
+                        },
+                        {
+                          "name": "model-cache",
+                          "mountPath": "/mnt/models"
+                        }
+                      ],
+                      "readinessProbe": {
+                        "httpGet": {
+                          "path": "/health",
+                          "port": 8000
+                        },
+                        "initialDelaySeconds": 30,
+                        "periodSeconds": 10,
+                        "timeoutSeconds": 5
+                      },
+                      "resources": {
+                        "claims": [
+                          {
+                            "name": "devices"
+                          }
+                        ]
+                      },
+                      "env": [
+                        {
+                          "name": "HF_HUB_CACHE",
+                          "value": "/mnt/models"
+                        }
+                      ],
+                      "args": []
+                    }
+                  ],
+                  "volumes": [
+                    {
+                      "name": "dshm",
+                      "emptyDir": {
+                        "medium": "Memory"
+                      }
+                    },
+                    {
+                      "name": "model-cache",
+                      "persistentVolumeClaim": {
+                        "claimName": "modelcache-ml-team-qwen-17db2"
+                      }
+                    }
+                  ],
+                  "nodeSelector": {
+                    "modelplane.ai/pool": "frontier"
+                  },
+                  "resourceClaims": [
+                    {
+                      "name": "devices",
+                      "resourceClaimTemplateName": "r-main-standalone-devices-f456f"
+                    }
+                  ],
+                  "tolerations": [
+                    {
+                      "key": "nvidia.com/gpu",
+                      "operator": "Exists",
+                      "effect": "NoSchedule"
+                    },
+                    {
+                      "key": "amd.com/gpu",
+                      "operator": "Exists",
+                      "effect": "NoSchedule"
+                    },
+                    {
+                      "key": "modelplane.ai/cpu",
+                      "operator": "Exists",
+                      "effect": "NoSchedule"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resource-claim-main-standalone": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "SuccessfulCreate"
+        },
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "resource.k8s.io/v1",
+            "kind": "ResourceClaimTemplate",
+            "metadata": {
+              "name": "r-main-standalone-devices-f456f",
+              "namespace": "mp-ml-team-51733"
+            },
+            "spec": {
+              "spec": {
+                "devices": {
+                  "requests": [
+                    {
+                      "name": "gpu",
+                      "exactly": {
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1,
+                        "selectors": [
+                          {
+                            "cel": {
+                              "expression": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

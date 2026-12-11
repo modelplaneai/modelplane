@@ -1,0 +1,424 @@
+{
+  "name": "NativeDynamoPublishedName",
+  "reason": "Both stacks use the ModelDeployment served-name contract without published model status or model-path routing.",
+  "request": {
+    "observed": {
+      "composite": {
+        "resource": {
+          "kind": "ModelDeployment",
+          "spec": {
+            "replicas": 1.0,
+            "template": {
+              "spec": {
+                "engines": [
+                  {
+                    "members": [
+                      {
+                        "template": {
+                          "spec": {
+                            "containers": [
+                              {
+                                "image": "vllm/vllm-openai:v0.32.0",
+                                "args": [
+                                  "Qwen/Qwen3-0.6B",
+                                  "--grpc-port=30001",
+                                  "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                                ],
+                                "name": "engine",
+                                "command": [
+                                  "vllm",
+                                  "serve"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "nodeSelector": {
+                          "devices": [
+                            {
+                              "count": 1.0,
+                              "selectors": [
+                                {
+                                  "cel": "device.driver == \"gpu.nvidia.com\""
+                                }
+                              ],
+                              "name": "gpu"
+                            }
+                          ]
+                        },
+                        "role": "Standalone"
+                      }
+                    ],
+                    "copies": 1.0,
+                    "name": "main"
+                  }
+                ]
+              }
+            }
+          },
+          "metadata": {
+            "namespace": "ml-team",
+            "name": "my-model"
+          },
+          "apiVersion": "modelplane.ai/v1alpha1"
+        }
+      },
+      "resources": {
+        "replica-cluster-a-0": {
+          "resource": {
+            "apiVersion": "modelplane.ai/v1alpha1",
+            "kind": "ModelReplica",
+            "spec": {
+              "engines": [
+                {
+                  "members": [
+                    {
+                      "role": "Standalone",
+                      "nodePoolName": "default",
+                      "deviceRequests": [
+                        {
+                          "count": 1.0,
+                          "deviceClassName": "gpu.nvidia.com",
+                          "selectors": [
+                            {
+                              "cel": "device.driver == \"gpu.nvidia.com\""
+                            }
+                          ],
+                          "name": "gpu"
+                        }
+                      ],
+                      "template": {
+                        "spec": {
+                          "containers": [
+                            {
+                              "image": "vllm/vllm-openai:v0.32.0",
+                              "name": "engine",
+                              "command": [
+                                "vllm",
+                                "serve"
+                              ],
+                              "args": [
+                                "Qwen/Qwen3-0.6B",
+                                "--grpc-port=30001",
+                                "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ],
+                  "copies": 1.0,
+                  "name": "main"
+                }
+              ],
+              "clusterName": "cluster-a"
+            },
+            "metadata": {
+              "namespace": "ml-team",
+              "labels": {
+                "modelplane.ai/deployment": "my-model",
+                "modelplane.ai/cluster": "cluster-a",
+                "modelplane.ai/replica-index": "0"
+              },
+              "name": "my-model-5ab63"
+            },
+            "status": {
+              "conditions": [
+                {
+                  "reason": "Available",
+                  "lastTransitionTime": "2025-01-01T00:00:00Z",
+                  "type": "Ready",
+                  "status": "True"
+                },
+                {
+                  "reason": "Serving",
+                  "lastTransitionTime": "2025-01-01T00:00:00Z",
+                  "type": "ModelServing",
+                  "status": "True"
+                }
+              ]
+            }
+          }
+        },
+        "endpoint-cluster-a-0": {
+          "resource": {
+            "kind": "ModelEndpoint",
+            "metadata": {
+              "namespace": "ml-team",
+              "name": "my-model-5ab63"
+            },
+            "apiVersion": "modelplane.ai/v1alpha1"
+          }
+        }
+      }
+    },
+    "required_resources": {
+      "clusters": {
+        "items": [
+          {
+            "resource": {
+              "apiVersion": "modelplane.ai/v1alpha1",
+              "kind": "InferenceCluster",
+              "spec": {
+                "stack": "Dynamo",
+                "cluster": {
+                  "existing": {
+                    "secretRef": {
+                      "key": "kubeconfig",
+                      "name": "k"
+                    }
+                  },
+                  "source": "Existing"
+                }
+              },
+              "metadata": {
+                "name": "cluster-a"
+              },
+              "status": {
+                "gateway": {
+                  "hostname": "cluster.clusters.example.com",
+                  "address": "10.0.0.1"
+                },
+                "providerConfigRef": {
+                  "name": "cluster-a"
+                },
+                "schedulablePools": [
+                  {
+                    "nodes": 2.0,
+                    "devices": [
+                      {
+                        "count": 1.0,
+                        "driver": "gpu.nvidia.com",
+                        "claim": "DRA",
+                        "deviceClassName": "gpu.nvidia.com",
+                        "name": "gpu"
+                      }
+                    ],
+                    "name": "default"
+                  }
+                ],
+                "conditions": [
+                  {
+                    "reason": "Available",
+                    "lastTransitionTime": "2025-01-01T00:00:00Z",
+                    "type": "Ready",
+                    "status": "True"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "all-replicas": {
+        "items": [
+          {
+            "resource": {
+              "kind": "ModelReplica",
+              "spec": {
+                "engines": [
+                  {
+                    "members": [
+                      {
+                        "role": "Standalone",
+                        "nodePoolName": "default",
+                        "deviceRequests": [
+                          {
+                            "count": 1.0,
+                            "deviceClassName": "gpu.nvidia.com",
+                            "selectors": [
+                              {
+                                "cel": "device.driver == \"gpu.nvidia.com\""
+                              }
+                            ],
+                            "name": "gpu"
+                          }
+                        ],
+                        "template": {
+                          "spec": {
+                            "containers": [
+                              {
+                                "image": "vllm/vllm-openai:v0.32.0",
+                                "name": "engine",
+                                "command": [
+                                  "vllm",
+                                  "serve"
+                                ],
+                                "args": [
+                                  "Qwen/Qwen3-0.6B",
+                                  "--grpc-port=30001",
+                                  "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ],
+                    "copies": 1.0,
+                    "name": "main"
+                  }
+                ],
+                "clusterName": "cluster-a"
+              },
+              "metadata": {
+                "namespace": "ml-team",
+                "labels": {
+                  "modelplane.ai/deployment": "my-model",
+                  "modelplane.ai/cluster": "cluster-a",
+                  "modelplane.ai/replica-index": "0"
+                },
+                "name": "my-model-5ab63"
+              },
+              "apiVersion": "modelplane.ai/v1alpha1"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "want": {
+    "meta": {
+      "ttl": "60s"
+    },
+    "desired": {
+      "composite": {
+        "resource": {
+          "status": {
+            "replicas": {
+              "total": 1.0,
+              "ready": 1.0
+            }
+          }
+        }
+      },
+      "resources": {
+        "replica-cluster-a-0": {
+          "resource": {
+            "kind": "ModelReplica",
+            "spec": {
+              "engines": [
+                {
+                  "members": [
+                    {
+                      "role": "Standalone",
+                      "nodePoolName": "default",
+                      "deviceRequests": [
+                        {
+                          "count": 1.0,
+                          "deviceClassName": "gpu.nvidia.com",
+                          "selectors": [
+                            {
+                              "cel": "device.driver == \"gpu.nvidia.com\""
+                            }
+                          ],
+                          "name": "gpu"
+                        }
+                      ],
+                      "template": {
+                        "spec": {
+                          "containers": [
+                            {
+                              "env": [
+                                {
+                                  "value": "ml-team/my-model",
+                                  "name": "MODELPLANE_SERVED_MODEL_NAME"
+                                }
+                              ],
+                              "image": "vllm/vllm-openai:v0.32.0",
+                              "args": [
+                                "Qwen/Qwen3-0.6B",
+                                "--grpc-port=30001",
+                                "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                              ],
+                              "name": "engine",
+                              "command": [
+                                "vllm",
+                                "serve"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ],
+                  "copies": 1.0,
+                  "name": "main"
+                }
+              ],
+              "clusterName": "cluster-a"
+            },
+            "metadata": {
+              "namespace": "ml-team",
+              "labels": {
+                "modelplane.ai/deployment": "my-model",
+                "modelplane.ai/cluster": "cluster-a",
+                "modelplane.ai/replica-index": "0"
+              },
+              "name": "my-model-5ab63"
+            },
+            "apiVersion": "modelplane.ai/v1alpha1"
+          },
+          "ready": "READY_TRUE"
+        },
+        "endpoint-cluster-a-0": {
+          "resource": {
+            "kind": "ModelEndpoint",
+            "spec": {
+              "api": {
+                "schema": "OpenAI",
+                "prefix": "/ml-team/my-model-5ab63/v1"
+              },
+              "origin": "https://cluster.clusters.example.com",
+              "model": "ml-team/my-model"
+            },
+            "metadata": {
+              "namespace": "ml-team",
+              "labels": {
+                "modelplane.ai/deployment": "my-model",
+                "modelplane.ai/cluster": "cluster-a",
+                "modelplane.ai/replica-index": "0"
+              },
+              "name": "my-model-5ab63"
+            },
+            "apiVersion": "modelplane.ai/v1alpha1"
+          }
+        }
+      }
+    },
+    "context": {},
+    "requirements": {
+      "resources": {
+        "clusters": {
+          "api_version": "modelplane.ai/v1alpha1",
+          "kind": "InferenceCluster"
+        },
+        "all-replicas": {
+          "api_version": "modelplane.ai/v1alpha1",
+          "kind": "ModelReplica"
+        }
+      }
+    },
+    "conditions": [
+      {
+        "type": "ReplicasScheduled",
+        "status": "STATUS_CONDITION_TRUE",
+        "reason": "ReplicasCreated",
+        "message": "Scheduled 1 of 1 replicas"
+      },
+      {
+        "type": "ReplicasServing",
+        "status": "STATUS_CONDITION_TRUE",
+        "reason": "Serving",
+        "message": "1 of 1 replicas serving"
+      },
+      {
+        "type": "ReplicasReady",
+        "status": "STATUS_CONDITION_TRUE",
+        "reason": "AllReplicasReady",
+        "message": "1 of 1 replicas ready"
+      }
+    ]
+  }
+}

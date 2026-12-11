@@ -1,0 +1,509 @@
+{
+  "name": "DynamoSidecars",
+  "reason": "On Dynamo, a leader behind a sidecar is probed on the engine's http port, and a worker's engine ports and extra container pass through as written.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Leader",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "/bin/sh",
+                        "-c",
+                        "ray start --head --port=6379; exec python3 -m vllm.entrypoints.openai.api_server --model --model=meta-llama/Llama-3.1-405B --tensor-parallel-size=8 --pipeline-parallel-size=2 --port=8001 --grpc-port=30001"
+                      ],
+                      "image": "vllm/vllm-openai:v0.32.0",
+                      "name": "engine",
+                      "ports": [
+                        {
+                          "containerPort": 8001,
+                          "name": "http"
+                        }
+                      ],
+                      "readinessProbe": {
+                        "grpc": {
+                          "port": 30001
+                        },
+                        "periodSeconds": 5
+                      }
+                    },
+                    {
+                      "image": "example.com/proxy:v1",
+                      "name": "proxy",
+                      "ports": [
+                        {
+                          "containerPort": 8000
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "deviceRequests": [
+                {
+                  "count": 8,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Worker",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "command": [
+                        "/bin/sh",
+                        "-c",
+                        "exec ray start --address=$(MODELPLANE_LEADER_ADDRESS):6379 --block"
+                      ],
+                      "image": "vllm/vllm-openai:v0.32.0",
+                      "name": "engine",
+                      "ports": [
+                        {
+                          "containerPort": 5557,
+                          "name": "nixl"
+                        }
+                      ]
+                    },
+                    {
+                      "image": "busybox:1.36",
+                      "name": "log-tail"
+                    }
+                  ]
+                }
+              },
+              "worker": {
+                "nodes": 1
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "provider_config": "cluster-a-pc",
+  "want": {
+    "resource-claim-main-leader": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "SuccessfulCreate"
+        },
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "resource.k8s.io/v1",
+            "kind": "ResourceClaimTemplate",
+            "metadata": {
+              "name": "r-main-leader-devices-f58c6",
+              "namespace": "mp-ml-team-51733"
+            },
+            "spec": {
+              "spec": {
+                "devices": {
+                  "requests": [
+                    {
+                      "name": "gpu",
+                      "exactly": {
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 8,
+                        "selectors": [
+                          {
+                            "cel": {
+                              "expression": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resource-claim-main-worker": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "SuccessfulCreate"
+        },
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "resource.k8s.io/v1",
+            "kind": "ResourceClaimTemplate",
+            "metadata": {
+              "name": "r-main-worker-devices-99b8a",
+              "namespace": "mp-ml-team-51733"
+            },
+            "spec": {
+              "spec": {
+                "devices": {
+                  "requests": [
+                    {
+                      "name": "gpu",
+                      "exactly": {
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 8,
+                        "selectors": [
+                          {
+                            "cel": {
+                              "expression": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "workload-dynamo-1ca5699aff": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "DeriveFromCelQuery",
+          "celQuery": "has(object.status) && has(object.status.observedGeneration) && object.status.observedGeneration == object.metadata.generation && has(object.status.conditions) && object.status.conditions.exists(c, c.type == \"Ready\" && c.status == \"True\")"
+        },
+        "watch": true,
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "nvidia.com/v1beta1",
+            "kind": "DynamoGraphDeployment",
+            "metadata": {
+              "name": "r-1ca5699aff",
+              "namespace": "mp-ml-team-51733",
+              "annotations": {
+                "nvidia.com/grove-update-strategy": "Coherent",
+                "nvidia.com/kai-scheduler-queue": "modelplane"
+              }
+            },
+            "spec": {
+              "backendFramework": "vllm",
+              "components": [
+                {
+                  "name": "frontend",
+                  "type": "frontend",
+                  "replicas": 1,
+                  "podTemplate": {
+                    "metadata": {
+                      "labels": {
+                        "modelplane.ai/role": "frontend"
+                      }
+                    },
+                    "spec": {
+                      "containers": [
+                        {
+                          "name": "main",
+                          "image": "nvcr.io/nvidia/ai-dynamo/dynamo-frontend-nightly:20261209-8d8c6cf",
+                          "command": [
+                            "python3",
+                            "-m",
+                            "dynamo.frontend"
+                          ],
+                          "env": [
+                            {
+                              "name": "DYN_ROUTER_MODE",
+                              "value": "kv"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "runtimeVersionOverride": "1.9.0"
+                },
+                {
+                  "name": "main",
+                  "type": "worker",
+                  "replicas": 1,
+                  "multinode": {
+                    "nodeCount": 2
+                  },
+                  "roles": [
+                    {
+                      "name": "leader",
+                      "replicas": 1,
+                      "podTemplate": {
+                        "metadata": {
+                          "labels": {
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/role": "Leader"
+                          }
+                        },
+                        "spec": {
+                          "containers": [
+                            {
+                              "command": [
+                                "/bin/sh",
+                                "-c",
+                                "ray start --head --port=6379; exec python3 -m vllm.entrypoints.openai.api_server --model --model=meta-llama/Llama-3.1-405B --tensor-parallel-size=8 --pipeline-parallel-size=2 --port=8001 --grpc-port=30001"
+                              ],
+                              "image": "vllm/vllm-openai:v0.32.0",
+                              "name": "main",
+                              "ports": [
+                                {
+                                  "containerPort": 8001,
+                                  "name": "http"
+                                }
+                              ],
+                              "readinessProbe": {
+                                "grpc": {
+                                  "port": 30001
+                                },
+                                "periodSeconds": 5
+                              },
+                              "resources": {
+                                "claims": [
+                                  {
+                                    "name": "devices"
+                                  }
+                                ]
+                              },
+                              "volumeMounts": [
+                                {
+                                  "name": "dshm",
+                                  "mountPath": "/dev/shm"
+                                }
+                              ],
+                              "env": [
+                                {
+                                  "name": "MODELPLANE_LEADER_ADDRESS",
+                                  "value": "$(DYNAMO_LEADER_ADDRESS)"
+                                },
+                                {
+                                  "name": "MODELPLANE_RANK",
+                                  "value": "$(DYNAMO_RANK)"
+                                }
+                              ]
+                            },
+                            {
+                              "image": "example.com/proxy:v1",
+                              "name": "proxy",
+                              "ports": [
+                                {
+                                  "containerPort": 8000
+                                }
+                              ]
+                            }
+                          ],
+                          "volumes": [
+                            {
+                              "name": "dshm",
+                              "emptyDir": {
+                                "medium": "Memory"
+                              }
+                            }
+                          ],
+                          "nodeSelector": {
+                            "modelplane.ai/pool": "frontier"
+                          },
+                          "resourceClaims": [
+                            {
+                              "name": "devices",
+                              "resourceClaimTemplateName": "r-main-leader-devices-f58c6"
+                            }
+                          ],
+                          "tolerations": [
+                            {
+                              "key": "nvidia.com/gpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            },
+                            {
+                              "key": "amd.com/gpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            },
+                            {
+                              "key": "modelplane.ai/cpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            }
+                          ],
+                          "initContainers": [
+                            {
+                              "name": "runtime",
+                              "image": "nvcr.io/nvidia/ai-dynamo/dynamo-sidecar-nightly:20261209-8d8c6cf",
+                              "command": [
+                                "dynamo-vllm-sidecar"
+                              ],
+                              "args": [
+                                "--grpc-endpoint",
+                                "127.0.0.1:30001"
+                              ],
+                              "restartPolicy": "Always",
+                              "ports": [
+                                {
+                                  "name": "system",
+                                  "containerPort": 9090
+                                }
+                              ],
+                              "env": [
+                                {
+                                  "name": "DYN_SYSTEM_PORT",
+                                  "value": "9090"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "name": "worker",
+                      "replicas": 1,
+                      "podTemplate": {
+                        "metadata": {
+                          "labels": {
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/role": "Worker"
+                          }
+                        },
+                        "spec": {
+                          "containers": [
+                            {
+                              "command": [
+                                "/bin/sh",
+                                "-c",
+                                "exec ray start --address=$(MODELPLANE_LEADER_ADDRESS):6379 --block"
+                              ],
+                              "image": "vllm/vllm-openai:v0.32.0",
+                              "name": "main",
+                              "ports": [
+                                {
+                                  "containerPort": 5557,
+                                  "name": "nixl"
+                                }
+                              ],
+                              "resources": {
+                                "claims": [
+                                  {
+                                    "name": "devices"
+                                  }
+                                ]
+                              },
+                              "volumeMounts": [
+                                {
+                                  "name": "dshm",
+                                  "mountPath": "/dev/shm"
+                                }
+                              ],
+                              "env": [
+                                {
+                                  "name": "MODELPLANE_LEADER_ADDRESS",
+                                  "value": "$(DYNAMO_LEADER_ADDRESS)"
+                                },
+                                {
+                                  "name": "MODELPLANE_RANK",
+                                  "value": "$(DYNAMO_RANK)"
+                                }
+                              ]
+                            },
+                            {
+                              "image": "busybox:1.36",
+                              "name": "log-tail"
+                            }
+                          ],
+                          "volumes": [
+                            {
+                              "name": "dshm",
+                              "emptyDir": {
+                                "medium": "Memory"
+                              }
+                            }
+                          ],
+                          "nodeSelector": {
+                            "modelplane.ai/pool": "frontier"
+                          },
+                          "resourceClaims": [
+                            {
+                              "name": "devices",
+                              "resourceClaimTemplateName": "r-main-worker-devices-99b8a"
+                            }
+                          ],
+                          "tolerations": [
+                            {
+                              "key": "nvidia.com/gpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            },
+                            {
+                              "key": "amd.com/gpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            },
+                            {
+                              "key": "modelplane.ai/cpu",
+                              "operator": "Exists",
+                              "effect": "NoSchedule"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ],
+                  "runtimeVersionOverride": "1.9.0"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "validation": null
+}

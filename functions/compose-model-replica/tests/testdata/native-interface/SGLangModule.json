@@ -1,0 +1,35 @@
+{
+  "name": "SGLangModule",
+  "reason": "Native launch flags describe the engine rather than setup commands, and generated runtime arguments preserve phase and model metadata.",
+  "container": {
+    "name": "engine",
+    "image": "example/custom:1",
+    "command": [
+      "python3",
+      "-m",
+      "sglang.launch_server"
+    ],
+    "args": [
+      "--model-path",
+      "Qwen/Qwen3-0.6B",
+      "--grpc-port",
+      "30001"
+    ]
+  },
+  "phase": "Decode",
+  "want": {
+    "interface": {
+      "backend": "sglang",
+      "grpc_port": 30001,
+      "model_path": null,
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001",
+      "--disaggregation-mode",
+      "decode"
+    ],
+    "system_port": 9090
+  }
+}

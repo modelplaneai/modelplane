@@ -1,0 +1,308 @@
+{
+  "name": "TRTLLMImageEntrypoint",
+  "reason": "Native TensorRT-LLM OpenEngine launches preserve authored arguments and generate matching model/context runtime arguments and Control.Health readiness.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+                      "args": [
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc",
+                        "--grpc-protocol",
+                        "openengine",
+                        "--port",
+                        "30001",
+                        "--max_seq_len=4096",
+                        "--served_model_name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                      ],
+                      "env": [
+                        {
+                          "name": "MODELPLANE_SERVED_MODEL_NAME",
+                          "value": "ml-team/my-model"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "provider_config": "cluster-a-pc",
+  "want": {
+    "resource-claim-main-standalone": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "SuccessfulCreate"
+        },
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "resource.k8s.io/v1",
+            "kind": "ResourceClaimTemplate",
+            "metadata": {
+              "name": "r-main-standalone-devices-f456f",
+              "namespace": "mp-ml-team-51733"
+            },
+            "spec": {
+              "spec": {
+                "devices": {
+                  "requests": [
+                    {
+                      "name": "gpu",
+                      "exactly": {
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "workload-dynamo-098ba6a603": {
+      "spec": {
+        "providerConfigRef": {
+          "kind": "ClusterProviderConfig",
+          "name": "cluster-a-pc"
+        },
+        "readiness": {
+          "policy": "DeriveFromCelQuery",
+          "celQuery": "has(object.status) && has(object.status.observedGeneration) && object.status.observedGeneration == object.metadata.generation && has(object.status.conditions) && object.status.conditions.exists(c, c.type == \"Ready\" && c.status == \"True\")"
+        },
+        "watch": true,
+        "forProvider": {
+          "manifest": {
+            "apiVersion": "nvidia.com/v1beta1",
+            "kind": "DynamoGraphDeployment",
+            "metadata": {
+              "name": "r-098ba6a603",
+              "namespace": "mp-ml-team-51733",
+              "annotations": {
+                "nvidia.com/grove-update-strategy": "Coherent",
+                "nvidia.com/kai-scheduler-queue": "modelplane"
+              }
+            },
+            "spec": {
+              "backendFramework": "trtllm",
+              "components": [
+                {
+                  "name": "frontend",
+                  "type": "frontend",
+                  "replicas": 1,
+                  "podTemplate": {
+                    "metadata": {
+                      "labels": {
+                        "modelplane.ai/role": "frontend"
+                      }
+                    },
+                    "spec": {
+                      "containers": [
+                        {
+                          "name": "main",
+                          "image": "nvcr.io/nvidia/ai-dynamo/dynamo-frontend-nightly:20261209-8d8c6cf",
+                          "command": [
+                            "python3",
+                            "-m",
+                            "dynamo.frontend"
+                          ],
+                          "env": [
+                            {
+                              "name": "DYN_ROUTER_MODE",
+                              "value": "kv"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "runtimeVersionOverride": "1.9.0"
+                },
+                {
+                  "name": "main",
+                  "type": "worker",
+                  "replicas": 3,
+                  "podTemplate": {
+                    "metadata": {
+                      "labels": {
+                        "modelplane.ai/engine": "main",
+                        "modelplane.ai/role": "Standalone"
+                      }
+                    },
+                    "spec": {
+                      "containers": [
+                        {
+                          "name": "main",
+                          "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+                          "args": [
+                            "Qwen/Qwen3-0.6B",
+                            "--grpc",
+                            "--grpc-protocol",
+                            "openengine",
+                            "--port",
+                            "30001",
+                            "--max_seq_len=4096",
+                            "--served_model_name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                          ],
+                          "readinessProbe": {
+                            "exec": {
+                              "command": [
+                                "python3",
+                                "-c",
+                                "import grpc; from google.protobuf.wrappers_pb2 import Int32Value; r=grpc.insecure_channel('127.0.0.1:30001').unary_unary('/openengine.v1.Control/Health')(b'', timeout=3); raise SystemExit(Int32Value.FromString(r).value != 2)"
+                              ]
+                            },
+                            "periodSeconds": 10,
+                            "timeoutSeconds": 10
+                          },
+                          "resources": {
+                            "claims": [
+                              {
+                                "name": "devices"
+                              }
+                            ]
+                          },
+                          "volumeMounts": [
+                            {
+                              "name": "dshm",
+                              "mountPath": "/dev/shm"
+                            }
+                          ],
+                          "env": [
+                            {
+                              "name": "MODELPLANE_SERVED_MODEL_NAME",
+                              "value": "ml-team/my-model"
+                            }
+                          ]
+                        },
+                        {
+                          "name": "logging",
+                          "image": "example/logger:1",
+                          "args": [
+                            "--stdout"
+                          ]
+                        }
+                      ],
+                      "volumes": [
+                        {
+                          "name": "dshm",
+                          "emptyDir": {
+                            "medium": "Memory"
+                          }
+                        }
+                      ],
+                      "nodeSelector": {
+                        "modelplane.ai/pool": "frontier"
+                      },
+                      "tolerations": [
+                        {
+                          "key": "nvidia.com/gpu",
+                          "operator": "Exists",
+                          "effect": "NoSchedule"
+                        },
+                        {
+                          "key": "amd.com/gpu",
+                          "operator": "Exists",
+                          "effect": "NoSchedule"
+                        },
+                        {
+                          "key": "modelplane.ai/cpu",
+                          "operator": "Exists",
+                          "effect": "NoSchedule"
+                        }
+                      ],
+                      "resourceClaims": [
+                        {
+                          "name": "devices",
+                          "resourceClaimTemplateName": "r-main-standalone-devices-f456f"
+                        }
+                      ],
+                      "initContainers": [
+                        {
+                          "name": "runtime",
+                          "image": "nvcr.io/nvidia/ai-dynamo/dynamo-sidecar-nightly:20261209-8d8c6cf",
+                          "command": [
+                            "dynamo-trtllm-sidecar"
+                          ],
+                          "args": [
+                            "--grpc-endpoint",
+                            "127.0.0.1:30001",
+                            "--model-path",
+                            "Qwen/Qwen3-0.6B",
+                            "--context-length",
+                            "4096"
+                          ],
+                          "restartPolicy": "Always",
+                          "ports": [
+                            {
+                              "name": "system",
+                              "containerPort": 9090
+                            }
+                          ],
+                          "env": [
+                            {
+                              "name": "DYN_SYSTEM_PORT",
+                              "value": "9090"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "runtimeVersionOverride": "1.9.0"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "validation": null
+}

@@ -12,32 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Routing: front a replica's engine workloads with a serving surface.
+"""Front a replica's engines with the router selected by its deployment.
 
-The workload backends (native, llm-d, Grove) compose engines only; this layer
-decorates them with the routing the replica's serving.mode selects. apply picks
-the strategy:
+With Standard routing, Unified uses a default endpoint picker unless the user supplies
+one. PrefillDecode requires the user's picker and engine-side KV connector.
+This layer composes their InferencePool, HTTPRoute and picker resources.
 
-- Unified fronts the serving pods with a GAIE InferencePool + endpoint picker,
-  so requests route by prefix cache and load rather than round-robin. One path
-  whether the replica serves from a single pod or many: the picker is vestigial
-  for one pod, but the alternative is swapping a Service + HTTPRoute for a pool
-  the moment a second pod appears, which would drop in-flight requests.
-- PrefillDecode (disaggregated) role-labels the two phase engines and fronts
-  both with a GAIE InferencePool + endpoint picker, routed to in place of a
-  Service.
-
-serving.router says who writes the router's behaviour. PrefillDecode requires
-router: EndpointPicker and a picker (the XRD enforces it), because a wrong
-prefill/decode default reports Ready and rejects requests. The user writes the
-picker's container, its configuration and, as a container in the decode pod,
-the disaggregation sidecar with the --kv-connector that matches their engines;
-this layer injects nothing into their pods. Unified has a default: without a
-router, the cluster routes the replica with llm-d's picker and Modelplane's
-configuration, which reads --block-size from the engine's args (#179).
-
-The backends build no routing of their own, so a strategy only adds resources
-(and decorates the serving pods) - nothing is removed.
+On Dynamo, the graph contains the generated frontend. Its HTTPRoute points at
+that component's Service. Explicit EndpointPicker routing requires Standard.
 """
 
 import hashlib
@@ -48,6 +30,7 @@ from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
+from function import native_interface
 from function.backends import base
 
 
@@ -225,6 +208,10 @@ def _engine_args(obj: k8sobjv1alpha1.Object) -> list:
     return []
 
 
+def validate_serving_ports(replica: v1alpha1.ModelReplica) -> str | None:
+    return native_interface.standard_ports(replica.spec.model_dump(exclude_none=True))
+
+
 def _user_routed(replica: v1alpha1.ModelReplica) -> bool:
     """Whether the user writes the router (serving.router: EndpointPicker).
 
@@ -236,19 +223,17 @@ def _user_routed(replica: v1alpha1.ModelReplica) -> bool:
 
 
 def prefill_decode_routing_missing(replica: v1alpha1.ModelReplica) -> bool:
-    """Whether a PrefillDecode replica lacks the routing the XRD requires.
+    """Defend the explicit-router contract when serving a function request.
 
-    The XRD rejects a PrefillDecode replica without router: EndpointPicker and
-    a picker, but CEL rules don't apply to an object stored before them
-    and left unchanged, so such a replica can still reach the function.
-    Composing it would leave its decode pods without a sidecar, a pair that
-    reports Ready and serves decode alone, so the caller stops instead and
-    leaves what's running in place.
+    Admission requires a router and its corresponding template. Checking here
+    also avoids composing incomplete requests supplied directly to the function.
     """
     serving = replica.spec.serving
     if not serving or serving.mode != "PrefillDecode":
         return False
-    return not (_user_routed(replica) and serving.endpointPicker is not None)
+    return not (
+        (serving.router == "EndpointPicker" and serving.endpointPicker is not None) or serving.router == "Dynamo"
+    )
 
 
 def decode_without_sidecar(replica: v1alpha1.ModelReplica) -> bool:
@@ -355,8 +340,8 @@ def apply(
 
     PrefillDecode serving picks the disaggregated stack; Unified (or no serving
     block) fronts the serving pods with an InferencePool + endpoint picker.
-    stack is the cluster's serving stack, which picks each engine's backend and
-    so its workload's key in composed.
+    stack identifies the workload composition path, not the cluster's installed
+    capabilities, and determines each engine's workload key in composed.
     """
     serving = replica.spec.serving
     if serving and serving.mode == "PrefillDecode":
@@ -444,15 +429,12 @@ def _disaggregated(
 def _serving_pod_templates(manifest: dict) -> list[dict]:
     """The serving pod target(s) of a workload that actually serve the API.
 
-    Normalizes the three workload shapes to {"labels": ..., "spec": ...}, a
+    Normalizes the Standard workload shapes to {"labels": ..., "spec": ...}, a
     mutable reference to the pod's labels and a mutable reference to its
     corev1.PodSpec, so callers don't need to know which workload kind they're
     decorating. A Deployment carries a PodTemplateSpec at spec.template and a
     LeaderWorkerSet one at spec.leaderWorkerTemplate.leaderTemplate (its
-    followers never serve) - both with labels under metadata. A Grove
-    PodCliqueSet's leader clique (the only clique that serves) is different: its
-    podSpec is a bare corev1.PodSpec with no metadata of its own, so its labels
-    live one level up, on the clique itself.
+    followers never serve) - both with labels under metadata.
     """
     spec = manifest["spec"]
     kind = manifest["kind"]
@@ -462,10 +444,7 @@ def _serving_pod_templates(manifest: dict) -> list[dict]:
     if kind == "LeaderWorkerSet":
         tmpl = spec["leaderWorkerTemplate"]["leaderTemplate"]
         return [{"labels": tmpl.setdefault("metadata", {}).setdefault("labels", {}), "spec": tmpl["spec"]}]
-    for clique in spec["template"]["cliques"]:
-        if clique["name"] == base.GROVE_LEADER_CLIQUE:
-            return [{"labels": clique.setdefault("labels", {}), "spec": clique["spec"]["podSpec"]}]
-    raise ValueError("PodCliqueSet manifest has no leader clique")
+    raise ValueError(f"Unsupported serving workload {kind}")
 
 
 def _label_role(obj: k8sobjv1alpha1.Object, *, role: str) -> None:
@@ -493,7 +472,7 @@ def _inference_pool(name: str, namespace: str, selector: dict[str, str], port: i
     }
 
 
-def _http_route(replica: v1alpha1.ModelReplica, name: str) -> dict:
+def _http_route(replica: v1alpha1.ModelReplica, name: str, *, backend_ref: dict | None = None) -> dict:
     return {
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "HTTPRoute",
@@ -511,7 +490,9 @@ def _http_route(replica: v1alpha1.ModelReplica, name: str) -> dict:
                         }
                     ],
                     "backendRefs": [
-                        {"group": "inference.networking.k8s.io", "kind": "InferencePool", "name": f"{name}-pool"}
+                        backend_ref
+                        if backend_ref is not None
+                        else {"group": "inference.networking.k8s.io", "kind": "InferencePool", "name": f"{name}-pool"}
                     ],
                 }
             ],

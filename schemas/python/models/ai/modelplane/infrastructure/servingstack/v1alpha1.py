@@ -151,7 +151,7 @@ class Spec(BaseModel):
     """
     stack: Literal['Standard', 'Dynamo'] | None = 'Standard'
     """
-    Which serving stack this installs. Standard (the default) is the Modelplane-composed serving layer: a Deployment or LeaderWorkerSet, Gateway API, and the endpoint picker. Dynamo swaps in NVIDIA's components: Grove with the KAI Scheduler for multi-node gang scheduling, and a shared ModelExpress server for weight distribution. Propagated from the InferenceCluster.
+    Which serving stack this installs. Standard (the default) uses Deployments and LeaderWorkerSet with the llm-d endpoint picker. Dynamo uses DynamoGraphDeployments, Grove, KAI Scheduler and a shared ModelExpress server. Each cluster installs one stack. Propagated from the InferenceCluster.
     """
 
 

@@ -1,0 +1,74 @@
+{
+  "name": "LongName",
+  "reason": "Leave room for the longest engine component in generated Service names and selector labels.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "qwen3-coder-480b-a35b-instruct-eks-us-east-1-0",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "inference",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "vllm/vllm-openai:v0.32.0",
+                      "command": [
+                        "vllm",
+                        "serve"
+                      ],
+                      "args": [
+                        "--model",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001"
+                      ],
+                      "readinessProbe": {
+                        "grpc": {
+                          "port": 30001
+                        },
+                        "periodSeconds": 5
+                      }
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": {
+    "key": "workload-dynamo-1142b0fbad",
+    "name": "dgd-qwen3-coder-480b-a35b-instruct-eks-u-d5623"
+  }
+}

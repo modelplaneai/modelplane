@@ -74,11 +74,10 @@ Modelplane injects the gang's coordination env, so a worker's command can find
 the leader and its own rank. `$(MODELPLANE_LEADER_ADDRESS)` is the leader's
 address on either [serving stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}}).
 `$(MODELPLANE_RANK)` is the pod's node rank (0 on the leader, `1..N` on the
-workers) on Standard, but isn't injected on Dynamo yet
-([#418](https://github.com/modelplaneai/modelplane/issues/418)). A gang on Dynamo
-derives its rank from Grove's `GROVE_PCLQ_POD_INDEX` instead,
-`$$((GROVE_PCLQ_POD_INDEX + 1))` on the workers (`$$` escapes Kubernetes' own
-expansion, leaving `$((...))` for the shell).
+workers) on both cluster stacks. With Dynamo routing these alias the DGD operator's topology
+variables. Select `router: Dynamo` and supply native gRPC-capable engine
+templates; Modelplane injects the runtime sidecars and frontend as shown in
+[multi-node serving on Dynamo]({{< ref "/guides/serving-multi-node-on-dynamo.md" >}}).
 
 A member's `env` can read pod fields through `valueFrom.fieldRef`, like setting
 vLLM's `VLLM_HOST_IP` from `status.podIP`, which multi-NIC RDMA nodes need so the
@@ -96,8 +95,8 @@ can sit on the GPU class that suits it.
 ```yaml {nocopy=true}
 serving:
   mode: PrefillDecode       # the two engines below are one P/D pair
-  router: EndpointPicker    # required under PrefillDecode
-  endpointPicker:           # required with router
+  router: EndpointPicker    # requires a Standard cluster
+  endpointPicker:           # required with EndpointPicker
     template: {...}         # the picker container
     config: {...}           # the picker configuration
 engines:
@@ -107,11 +106,16 @@ engines:
   phase: Decode
 ```
 
-A `PrefillDecode` deployment writes its own routing. The endpoint picker's
+A `PrefillDecode` deployment using `EndpointPicker` writes its own routing. The endpoint picker's
 configuration must suit your engines, and the llm-d sidecar in the decode pod
 must match their KV connector. Set `serving.router: EndpointPicker` and
 `serving.endpointPicker`, as [Configure Routing]({{< ref "routing.md" >}})
 describes. The disaggregated example below is a complete vLLM pair.
+
+For Dynamo routing, set `serving.router: Dynamo`. Modelplane generates its frontend and runtime sidecars.
+The DGD frontend routes between prefill and decode components. Native engines
+connect through their `runtime` init sidecars. The user writes their
+disaggregation and KV-transfer flags. Application sidecars stay in their member templates.
 
 Disaggregation pays off for large models under load with strict latency targets
 and long context. For small models or low traffic, the KV-transfer overhead
@@ -295,12 +299,18 @@ independently:
   failure drops one copy instead of taking the whole replica out of service,
   and the replica keeps [serving](#reading-a-deployments-status) while at least
   one copy of each engine is ready. The replica reports `Ready` only when every
-  copy is ready. A change to an engine replaces its copies one at a time,
-  stopping each old copy before its replacement starts, so an engine with one
+  copy is ready. On Standard, a change to an engine replaces its copies one at a
+  time, stopping each old copy before its replacement starts, so an engine with one
   copy stops serving until the new copy is ready. In disaggregated serving,
   copies also set the prefill-to-decode ratio.
 - **`worker.nodes`** sets how many nodes one gang spans: a `Leader` plus that
   many `Worker` pods. It's how big one multi-node engine is.
+
+On Dynamo, mutable updates use Coherent rollout within each graph. Backend or
+topology changes, including `worker.nodes`, replace the whole DGD. The deployment
+updates all ModelReplicas together, so graph replacement may interrupt every
+replica at once. See [the Dynamo stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}})
+for the replacement and status behavior.
 
 ## Scaling
 

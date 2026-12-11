@@ -17,6 +17,7 @@
 import asyncio
 import dataclasses
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -87,6 +88,7 @@ def _model_deployment(
     sidecar: dict[str, Any] | None,
     engines: list[dict[str, Any]],
     args: list[str] | None,
+    engine_ports: list[dict] | None,
 ) -> fnv1.Resource:
     """The observed ModelDeployment my-model, each of its engines running one Standalone GPU member.
 
@@ -107,7 +109,14 @@ def _model_deployment(
         template=v1alpha1.Template(
             spec=v1alpha1.Spec(
                 containers=[
-                    v1alpha1.Container(name="engine", image="vllm/vllm-openai:latest", args=args),
+                    v1alpha1.Container(
+                        name="engine",
+                        image="vllm/vllm-openai:latest",
+                        args=args,
+                        ports=[v1alpha1.Port.model_validate(p) for p in engine_ports]
+                        if engine_ports is not None
+                        else None,
+                    ),
                     *([v1alpha1.Container.model_validate(sidecar)] if sidecar is not None else []),
                 ],
             ),
@@ -314,12 +323,15 @@ def _composed_replica(
     sidecar: dict[str, Any] | None,
     engines: list[dict[str, str]],
     args: list[str] | None,
+    engine_ports: list[dict] | None,
     ready: fnv1.Ready,
 ) -> fnv1.Resource:
     """A composed ModelReplica of my-model, each of its engines running one Standalone GPU member."""
     container: dict[str, Any] = {"name": "engine", "image": "vllm/vllm-openai:latest"}
     if args is not None:
         container["args"] = args
+    if engine_ports is not None:
+        container["ports"] = engine_ports
     # Every container carries MODELPLANE_SERVED_MODEL_NAME, ahead of any env the
     # user wrote, so an arg can reference it. It's how an engine comes up under
     # the name Modelplane routes to, instead of Modelplane having to be told
@@ -410,6 +422,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -448,6 +461,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -503,6 +517,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=False, serving=False),
@@ -545,6 +560,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -592,6 +608,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -638,6 +655,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -707,6 +725,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -758,6 +777,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -818,6 +838,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -860,6 +881,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -917,6 +939,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -958,6 +981,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1008,6 +1032,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -1050,6 +1075,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -1107,6 +1133,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=False, serving=True),
@@ -1149,6 +1176,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -1206,6 +1234,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=None, serving=None),
@@ -1247,6 +1276,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1294,6 +1324,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -1335,6 +1366,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1388,6 +1420,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -1427,6 +1460,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1491,6 +1525,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -1530,6 +1565,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1598,6 +1634,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -1645,6 +1682,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1711,6 +1749,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -1761,6 +1800,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -1823,6 +1863,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -1906,6 +1947,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -1989,6 +2031,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -2031,6 +2074,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -2103,6 +2147,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=None,
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -2141,6 +2186,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=None,
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                     "replica-cluster-a-1": _composed_replica(
                         name="my-model-609c5",
@@ -2157,6 +2203,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=None,
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -2233,7 +2280,8 @@ COMPOSE_CASES = [
                         "ports": [{"containerPort": 8000}],
                     },
                     engines=[{"name": "prefill", "phase": "Prefill"}, {"name": "decode", "phase": "Decode"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
+                    args=["--model=Qwen/Qwen3-0.6B", "--port=8001"],
+                    engine_ports=[{"name": "http", "containerPort": 8001}],
                 ),
             ),
             required_resources={
@@ -2294,8 +2342,9 @@ COMPOSE_CASES = [
                             {"name": "prefill", "phase": "Prefill"},
                             {"name": "decode", "phase": "Decode"},
                         ],
-                        args=["--model=Qwen/Qwen3-0.6B"],
+                        args=["--model=Qwen/Qwen3-0.6B", "--port=8001"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=[{"name": "http", "containerPort": 8001}],
                     ),
                 },
             ),
@@ -2350,6 +2399,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -2393,6 +2443,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -2453,6 +2504,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -2492,6 +2544,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -2550,6 +2603,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
                 resources={
                     "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
@@ -2592,6 +2646,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
+                        engine_ports=None,
                     ),
                     "endpoint-cluster-a-0": _composed_endpoint(
                         labels={
@@ -2649,6 +2704,7 @@ COMPOSE_CASES = [
                     sidecar=None,
                     engines=[{"name": "main"}],
                     args=["--model=Qwen/Qwen3-0.6B"],
+                    engine_ports=None,
                 ),
             ),
             required_resources={
@@ -2688,6 +2744,7 @@ COMPOSE_CASES = [
                         engines=[{"name": "main"}],
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_UNSPECIFIED,
+                        engine_ports=None,
                     ),
                 },
             ),
@@ -3113,3 +3170,13 @@ SERVED_MODEL_NAME_CASES = [
 def test_served_model_name(case: ServedModelNameCase) -> None:
     """served_model_name prefixes the deployment's name with its namespace."""
     assert fn.served_model_name(case.namespace, case.deployment) == case.want, case.reason
+
+
+@pytest.mark.parametrize("path", sorted((Path(__file__).parent / "testdata").glob("*.json")), ids=lambda p: p.stem)
+def test_dynamo_templates(path: Path) -> None:
+    """The parent's complete response retains explicit router, frontend and sidecar configuration."""
+    case = json.loads(path.read_text())
+    req = json_format.ParseDict(case["request"], fnv1.RunFunctionRequest())
+    want = json_format.ParseDict(case["want"], fnv1.RunFunctionResponse())
+    got = asyncio.run(fn.FunctionRunner().RunFunction(req, None))
+    assert got == want, case["reason"]

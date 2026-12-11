@@ -209,13 +209,13 @@ class Container(BaseModel):
     """
     command: list[str] | None = None
     """
-    Container entrypoint override, passed through verbatim. For a Leader or Worker, the command owns cross-node coordination: it addresses the leader through $(MODELPLANE_LEADER_ADDRESS), which Modelplane injects into every engine container on either stack. The pod's rank (0 for the Leader, 1..worker.nodes for followers) comes from $(MODELPLANE_RANK) on a Standard cluster; on Dynamo the command derives it from Grove's GROVE_PCLQ_POD_INDEX, since Grove exposes no group-wide pod index yet.
+    Container entrypoint override, passed through verbatim. Gang commands use $(MODELPLANE_LEADER_ADDRESS) and $(MODELPLANE_RANK) on either stack.
     """
     env: list[EnvItem] | None = None
     """
     Environment variables. Supports valueFrom.secretKeyRef / configMapKeyRef for secrets and config (like HF_TOKEN), and valueFrom.fieldRef for pod fields (e.g. status.podIP for vLLM's VLLM_HOST_IP on multi-NIC nodes).
     """
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     """
     Container image.
     """
@@ -263,13 +263,13 @@ class InitContainer(BaseModel):
     """
     command: list[str] | None = None
     """
-    Container entrypoint override, passed through verbatim. For a Leader or Worker, the command owns cross-node coordination: it addresses the leader through $(MODELPLANE_LEADER_ADDRESS), which Modelplane injects into every engine container on either stack. The pod's rank (0 for the Leader, 1..worker.nodes for followers) comes from $(MODELPLANE_RANK) on a Standard cluster; on Dynamo the command derives it from Grove's GROVE_PCLQ_POD_INDEX, since Grove exposes no group-wide pod index yet.
+    Container entrypoint override, passed through verbatim. Gang commands use $(MODELPLANE_LEADER_ADDRESS) and $(MODELPLANE_RANK) on either stack.
     """
     env: list[EnvItem] | None = None
     """
     Environment variables. Supports valueFrom.secretKeyRef / configMapKeyRef for secrets and config (like HF_TOKEN), and valueFrom.fieldRef for pod fields (e.g. status.podIP for vLLM's VLLM_HOST_IP on multi-NIC nodes).
     """
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     """
     Container image.
     """
@@ -418,7 +418,7 @@ class ContainerModel(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     name: constr(min_length=1, max_length=63)
     resources: Resources | None = None
 
@@ -449,7 +449,7 @@ class EndpointPicker(BaseModel):
 class Serving(BaseModel):
     endpointPicker: EndpointPicker | None = None
     """
-    The endpoint picker Modelplane runs in front of the serving pods. Required exactly when router is EndpointPicker. Modelplane composes the picker's InferencePool, Service and RBAC around it.
+    The endpoint picker Modelplane runs on Standard clusters in front of the serving pods. Required exactly when router is EndpointPicker. Modelplane composes the picker's InferencePool, Service and RBAC around it.
     """
     mode: Literal['Unified', 'PrefillDecode']
     """
@@ -457,11 +457,11 @@ class Serving(BaseModel):
     """
     port: conint(ge=1, le=65535) | None = 8000
     """
-    The port every serving pod receives requests on, where the InferencePool sends them. The engine serves its API there unless a container in front of it, such as a sidecar, declares this port. Defaults to 8000.
+    The native HTTP serving port used on Standard clusters by EndpointPicker and its InferencePool. Defaults to 8000. Dynamo frontend routing uses the operator-managed frontend Service.
     """
-    router: Literal['EndpointPicker'] | None = None
+    router: Literal['EndpointPicker', 'Dynamo'] | None = None
     """
-    The router the user writes. Required under PrefillDecode. Omitted, under Unified, Modelplane routes the deployment with its default picker configuration. EndpointPicker runs the endpoint picker set in endpointPicker, and the user writes any sidecar the picker needs as a container in the member templates.
+    Optional under Unified: the cluster stack chooses its native router. Dynamo requires a Dynamo-enabled cluster. EndpointPicker requires a Standard cluster and serving.endpointPicker. PrefillDecode requires an explicit router.
     """
 
 
@@ -496,7 +496,7 @@ class SpecModel1(BaseModel):
     """
     serving: Serving | None = None
     """
-    How the deployment is served from the cluster edge to its engines. Modelplane fronts the serving pods with an InferencePool and an endpoint picker in both modes. Unified (the default) serves prefill and decode on each engine. PrefillDecode serves them from the two engines marking those phases, with routing that sequences prefill then decode. Omitted means Unified.
+    Routing configuration inherited by each replica. Unified defaults to the selected cluster stack's router. PrefillDecode requires explicit Dynamo or EndpointPicker routing. EndpointPicker requires a Standard cluster. Dynamo-specific components are generated by the cluster stack.
     """
     tolerations: list[Toleration] | None = None
     """

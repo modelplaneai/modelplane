@@ -102,6 +102,14 @@ in
       touch $out/.supported-drivers-mirror-checked
     '';
 
+  # Placement and lowering ship independently but must accept the same native protocols.
+  native-interface-mirror = pkgs.runCommand "modelplane-native-interface-mirror" { } ''
+    cmp ${self}/functions/compose-model-deployment/function/native_interface.py \
+      ${self}/functions/compose-model-replica/function/native_interface.py
+    mkdir -p $out
+    touch $out/.native-interface-mirror-checked
+  '';
+
   # Check the function unit tests against the rules in CONTRIBUTING.md's Tests
   # section that an AST can decide, such as how a table and its test are laid
   # out and what a case's name and reason look like. The checker uses only the
