@@ -20,12 +20,14 @@ rules:
 - apiGroups: [""]
   resources: ["namespaces"]
   verbs: ["*"]
-# Usages, which order teardown between composed resources. Everything else
-# Modelplane composes lands on a workload cluster inside a provider-kubernetes
-# Object or a provider-helm Release, so it needs no permission here: the
-# providers carry their own, and reach the cluster with its kubeconfig.
+# Usages, which order teardown between composed resources, and ClusterUsages,
+# which block deleting a ModelPriorityClass or InferenceCluster in use.
+# Everything else Modelplane composes lands on a workload cluster inside a
+# provider-kubernetes Object or a provider-helm Release, so it needs no
+# permission here: the providers carry their own, and reach the cluster with its
+# kubeconfig.
 - apiGroups: ["protection.crossplane.io"]
-  resources: ["usages"]
+  resources: ["usages", "clusterusages"]
   verbs: ["*"]
 ---
 # Give provider-helm a deterministic SA name so we can grant it

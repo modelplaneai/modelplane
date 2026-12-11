@@ -136,6 +136,18 @@ class Pods(BaseModel):
     """
 
 
+class Node(BaseModel):
+    devices: dict[str, int] = Field(..., max_length=32)
+    """
+    Devices counts the replica's devices on the node, keyed by the
+    DeviceClass they were requested from.
+    """
+    name: constr(max_length=253)
+    """
+    Name of the node.
+    """
+
+
 class Pool(BaseModel):
     lastAllocationTime: AwareDatetime
     """
@@ -148,6 +160,16 @@ class Pool(BaseModel):
     name: constr(max_length=63)
     """
     Name of the pool: its nodes' modelplane.ai/pool label.
+    """
+    nodes: list[Node] | None = Field(None, max_length=512)
+    """
+    Nodes are the pool's nodes the replica's devices are attached to, with how
+    many devices of each DeviceClass the replica holds on each. A device counts
+    once, toward the class its ResourceClaim requested it from, however many
+    pods use the claim. A device that no node publishes, like a
+    network-attached one, doesn't appear, nor does a pod that holds no
+    devices. Compare pods.total with pods.scheduled to find pods that aren't
+    bound.
     """
 
 

@@ -14,7 +14,8 @@ them as a Grove `PodCliqueSet`, and NVIDIA ModelExpress serves their weights.
 This is the [getting started tour]({{< ref "/getting-started" >}}) scaled to two
 nodes: one larger model on a `spec.stack: Dynamo` cluster.
 [Set up the platform]({{< ref "/getting-started/build-the-platform.md" >}}) first,
-for the gateway and cloud credentials, then apply the manifests below.
+for the gateway, cloud credentials and `FleetScheduler`, then apply the
+manifests below.
 
 ## Register a Dynamo cluster
 

@@ -1,0 +1,15 @@
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: default
+spec:
+  clusterSelector:
+    matchLabels:
+      modelplane.ai/region: us
+  namespaceSelector:
+    matchLabels:
+      region: us
+  placement:
+    timeoutSeconds: 900
+  drain:
+    periodSeconds: 60

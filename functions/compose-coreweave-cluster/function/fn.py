@@ -65,8 +65,9 @@ _SERVICE_CIDR = "10.16.0.0/22"
 _INTERNAL_LB_CIDR_NAME = "internal-lb-cidr"
 _INTERNAL_LB_CIDR = "10.32.4.0/22"
 
-# Labels written on CKS node pools' nodes. compose-model-deployment reads
-# these labels for GPU scheduling.
+# Labels written on CKS node pools' nodes. compose-model-replica pins each
+# engine pod to its pool by selecting _LABEL_POOL, and the cluster agent finds
+# a pool's nodes by it. Nothing in Modelplane reads _LABEL_GPU.
 _LABEL_GPU = "modelplane.ai/gpu"
 _LABEL_POOL = "modelplane.ai/pool"
 

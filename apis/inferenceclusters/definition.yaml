@@ -529,8 +529,8 @@ spec:
               placement:
                 type: object
                 description: >-
-                  Facts about where this cluster is, projected onto everything
-                  Modelplane composes here.
+                  Facts about where this cluster is, projected onto the
+                  ModelEndpoints Modelplane composes for replicas here.
                 properties:
                   metadata:
                     type: object
@@ -539,8 +539,8 @@ spec:
                       labels:
                         type: object
                         description: >-
-                          Labels stamped onto every ModelReplica and
-                          ModelEndpoint composed on this cluster.
+                          Labels stamped onto every ModelEndpoint composed for a
+                          replica on this cluster.
 
                           This is how a self-hosted endpoint gets its region: a
                           ModelService selects endpoints by label, so a service
@@ -809,8 +809,8 @@ spec:
                   Schedulable node pools on this cluster - GPU and CPU alike;
                   every pool whose class declares devices - derived from the
                   referenced classes, the per-pool node counts, and what the
-                  cluster agent observes of each pool. ModelDeployment
-                  scheduling matches against these.
+                  cluster agent observes of each pool. A FleetScheduler places
+                  replicas onto these.
                 maxItems: 8
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys: [name]
@@ -822,8 +822,8 @@ spec:
                       type: string
                       description: >-
                         Node pool name, matching spec.nodePools[].name.
-                        Used to pin a ModelReplica to a specific pool via
-                        spec.nodePoolName.
+                        A ModelReplicaBinding pins each engine to a pool by this
+                        name, in spec.engines[].nodePoolName.
                     nodes:
                       type: integer
                       description: >-
@@ -846,6 +846,15 @@ spec:
                         ModelReplica whose lastAllocationTime for this pool is
                         no later than this. Published with observedNodes, once
                         a claim has allocated devices on the pool.
+                    scaleUpBlocked:
+                      type: boolean
+                      description: >-
+                        True while the cluster agent reports that the cluster
+                        autoscaler can't add nodes to this pool for a pod that
+                        needs one, as when the cloud is out of the pool's
+                        instance type. A FleetScheduler then counts only the
+                        nodes the pool has, not the nodes it could grow to.
+                        Absent while the agent reports no such block.
                     nodesByFreeDevices:
                       type: array
                       description: >-
@@ -878,7 +887,8 @@ spec:
                       type: array
                       description: >-
                         Devices copied from the pool's InferenceClass.
-                        ModelDeployment.nodeSelector matches against these.
+                        A FleetScheduler matches the nodeSelector of each engine
+                        member against these.
                       maxItems: 16
                       x-kubernetes-list-type: map
                       x-kubernetes-list-map-keys: [name]

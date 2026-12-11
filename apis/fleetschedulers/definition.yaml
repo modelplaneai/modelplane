@@ -1,0 +1,259 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: fleetschedulers.modelplane.ai
+spec:
+  group: modelplane.ai
+  names:
+    categories: [crossplane, modelplane, platform]
+    kind: FleetScheduler
+    plural: fleetschedulers
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    additionalPrinterColumns:
+    - name: PLACED
+      type: integer
+      description: How many replicas have a placement, including those draining.
+      jsonPath: .status.replicas.placed
+    - name: WAITING
+      type: integer
+      description: How many replicas are waiting for a placement.
+      jsonPath: .status.replicas.waiting
+    - name: DRAINING
+      type: integer
+      description: How many placed replicas are draining before they stop.
+      jsonPath: .status.replicas.draining
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        # Every binding a FleetScheduler composes carries its name as the value of
+        # the modelplane.ai/fleet-scheduler label, which can be at most 63
+        # characters.
+        x-kubernetes-validations:
+        - rule: "size(self.metadata.name) <= 63"
+          message: "a FleetScheduler's name can be at most 63 characters"
+        description: >-
+          A FleetScheduler places the ModelReplicas of the namespaces it
+          selects onto the InferenceClusters it selects, in one order by
+          priority, preempting less important replicas to make room for more
+          important ones. It records each placement in a ModelReplicaBinding,
+          with any preemption or drain, and its status says why the replicas
+          it hasn't settled wait, preempt or drain. A fleet normally has one.
+          Two FleetSchedulers that select the same clusters race for their
+          capacity, so don't configure that.
+          Deleting a FleetScheduler deletes its bindings, so every replica it
+          placed stops at once, without draining, and waits for another
+          scheduler.
+        properties:
+          spec:
+            type: object
+            properties:
+              clusterSelector:
+                type: object
+                default: {}
+                description: >-
+                  Labels of the InferenceClusters the scheduler places onto.
+                  Empty, it selects every cluster. A replica on a cluster the
+                  selector stops matching, because the selector or the
+                  cluster's labels change, drains with reason
+                  ClusterUnsuitable, then waits.
+                properties:
+                  matchLabels:
+                    type: object
+                    additionalProperties:
+                      type: string
+                      maxLength: 63
+                    maxProperties: 16
+              namespaceSelector:
+                type: object
+                default: {}
+                description: >-
+                  Labels of the namespaces whose ModelReplicas the scheduler
+                  places. Empty, it selects every namespace. A replica in a
+                  namespace the selector stops matching, because the selector
+                  or the namespace's labels change, drains with reason
+                  NotSelected, then loses its binding.
+                properties:
+                  matchLabels:
+                    type: object
+                    additionalProperties:
+                      type: string
+                      maxLength: 63
+                    maxProperties: 16
+              placement:
+                type: object
+                default: {}
+                description: How the scheduler checks the placements it makes.
+                properties:
+                  timeoutSeconds:
+                    type: integer
+                    format: int32
+                    default: 900
+                    minimum: 60
+                    maximum: 7200
+                    description: >-
+                      How long a placed replica's pods have to all bind to
+                      nodes, on pools the cluster agent reports on. A replica
+                      whose pods haven't by then goes back to waiting, without
+                      draining, keeping its place in the order, and avoids
+                      that cluster for another timeout. A replica that reports
+                      serving isn't sent back to waiting, but the scheduler
+                      stops keeping room for its pods that haven't bound. The
+                      clock starts at the placement, or when the replica's
+                      pods last lost a node. It runs while the replica reports
+                      no ModelPodsScheduled condition for the placement, and
+                      while that condition is False, but not while it's
+                      Unknown. For a replica that preempted others it starts
+                      when they finish draining, so it should cover their
+                      pods' termination grace period. A longer timeout leaves
+                      a pool time to add a node, and a shorter one moves a
+                      collided replica sooner.
+              drain:
+                type: object
+                default: {}
+                description: How the scheduler stops a replica that is serving.
+                properties:
+                  periodSeconds:
+                    type: integer
+                    format: int32
+                    default: 60
+                    minimum: 0
+                    maximum: 3600
+                    description: >-
+                      How long routing has to stop sending a replica requests
+                      before the scheduler returns it to waiting and its pods
+                      stop. The replica's deployment withdraws its
+                      ModelEndpoint once its binding records the drain. A
+                      preempted replica's drain ends this long after its
+                      preemptor's binding was created, and any other drain
+                      this long after the scheduler decides on it.
+          status:
+            type: object
+            properties:
+              replicas:
+                type: object
+                description: How many of the selected replicas are in each state.
+                properties:
+                  placed:
+                    type: integer
+                    format: int32
+                    minimum: 0
+                    description: >-
+                      How many replicas have a placement, including those
+                      draining.
+                  waiting:
+                    type: integer
+                    format: int32
+                    minimum: 0
+                    description: How many replicas have no placement.
+                  draining:
+                    type: integer
+                    format: int32
+                    minimum: 0
+                    description: >-
+                      How many placed replicas are draining before they stop.
+              unsettled:
+                type: array
+                description: >-
+                  Every selected replica whose placement isn't settled, in the
+                  order the scheduler considered them. A replica that is
+                  simply placed has no entry. The scheduler recomputes the
+                  list each pass from the replicas and their bindings, which
+                  record its decisions. So that etcd can store the
+                  FleetScheduler, the scheduler keeps the list within 512 KiB,
+                  counting the managedFields that record it, which is fewer
+                  than 2,000 entries. When more don't fit, it leaves out the
+                  entries of placed replicas first, since their bindings
+                  record why they're unsettled, then the last waiting ones,
+                  whose Scheduled condition is then Unknown with reason
+                  Pending.
+                maxItems: 4096
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [namespace, name]
+                items:
+                  type: object
+                  required: [namespace, name, reason]
+                  description: Why one replica's placement isn't settled.
+                  properties:
+                    namespace:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      description: Namespace of the ModelReplica.
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      description: Name of the ModelReplica.
+                    reason:
+                      type: string
+                      enum:
+                      - NoMatchingCluster
+                      - InsufficientCapacity
+                      - Queued
+                      - PriorityClassNotFound
+                      - ReplicaInvalid
+                      - Unbinding
+                      - Preempting
+                      - Preempted
+                      - ClusterUnsuitable
+                      - NotSelected
+                      description: >-
+                        Why the replica isn't settled. The reason says whether
+                        the replica is placed.
+
+
+                        The replica waits, with no binding, for these reasons.
+                        NoMatchingCluster: no Ready cluster could run it, even
+                        an empty one, given its selector, tolerations, devices
+                        and cache. InsufficientCapacity: clusters match, but
+                        none has room, and preempting less important replicas
+                        wouldn't make enough, or its class never preempts.
+                        Queued: it would fit, but replicas ahead of it in the
+                        order take the room first. PriorityClassNotFound: it
+                        names a ModelPriorityClass that doesn't exist.
+                        ReplicaInvalid: a nodeSelector doesn't compile.
+                        Unbinding: its previous binding is still being
+                        deleted, and it can't have another until it's gone.
+
+
+                        Preempting: the replica is placed, and its binding
+                        keeps room on its victims' nodes until its pods bind.
+
+
+                        The replica is placed, and draining before it stops,
+                        for these reasons. Preempted: a more important replica
+                        needs its room. ClusterUnsuitable: the cluster no
+                        longer matches the replica or the scheduler's
+                        clusterSelector, has a NoExecute taint the replica
+                        doesn't tolerate, or has no pool that satisfies a
+                        member. NotSelected: the replica's namespace left the
+                        scheduler's namespaceSelector.
+                    avoidCluster:
+                      type: object
+                      required: [name, until]
+                      description: >-
+                        A cluster the scheduler doesn't place a waiting replica
+                        on, because its pods didn't all bind there within the
+                        placement timeout. Set only on a waiting replica.
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 253
+                          description: Name of the InferenceCluster.
+                        until:
+                          type: string
+                          format: date-time
+                          description: >-
+                            When the scheduler may place the replica on the
+                            cluster again, placement.timeoutSeconds after its
+                            placement there timed out.
+              conditions:
+                type: array
+                items:
+                  type: object

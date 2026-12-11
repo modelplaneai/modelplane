@@ -35,6 +35,10 @@ side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/qwen2.5-7b/inference-class.yaml" >}}
 
 {{< manifests "recipes/qwen2.5-7b/inference-cluster.yaml" >}}
