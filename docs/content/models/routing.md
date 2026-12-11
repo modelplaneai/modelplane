@@ -54,7 +54,7 @@ engines:
         - name: sidecar              # the sidecar, on port 8000
           image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
           args:
-          - --secure-proxy=false
+          - --secure-serving=false
           - --kv-connector=nixlv2    # matches the engine's connector
           - --model-server-port=8001
           ports:
@@ -150,6 +150,15 @@ llm-d picker and [default configuration](#picker-configurations). Under
 `PrefillDecode`, Modelplane labels each engine's pods `llm-d.ai/role: prefill`
 or `llm-d.ai/role: decode`, which llm-d's `prefill-filter` and `decode-filter`
 select on.
+
+Modelplane's default picker runs with llm-d's
+[request body limits](https://github.com/llm-d/llm-d-router/blob/v1.1.0/config/charts/README.md#epp-core-configuration-parameters).
+The InferenceGateway takes bodies up to 50 MiB, so to take a body between the
+picker's 32 MiB default and 50 MiB, write the picker with a higher
+`--max-request-body-size`. The InferenceGateway retries the picker's 429 on
+another endpoint, and
+[#731](https://github.com/modelplaneai/modelplane/issues/731) suspects that
+retry breaks multipart uploads.
 
 A picker that rejects its configuration never becomes ready:
 
@@ -368,7 +377,7 @@ spec:
               - name: sidecar
                 image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
                 args:
-                - --secure-proxy=false
+                - --secure-serving=false
                 - --kv-connector=sglang
                 - --model-server-port=8001
                 ports:

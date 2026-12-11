@@ -1,18 +1,22 @@
 # A ModelDeployment serving Cohere Transcribe 2, a 2B speech-to-text model, on
-# one NVIDIA L40S. It's a model plus engine flags like any other: Unified
-# serving routes OpenAI's /v1/audio/transcriptions to it through llm-d's
-# endpoint picker, which reads the model from the multipart form and forwards
-# the audio unchanged.
+# one Ada Lovelace GPU such as an L40S. It's a model plus engine flags like any
+# other: Unified serving routes OpenAI's /v1/audio/transcriptions to it through
+# llm-d's endpoint picker, which reads the model from the multipart form and
+# forwards the audio unchanged.
 #
 # The image is vLLM's build for this model, and the args and env are the ones
-# its model card gives, tuned for many concurrent requests. The engine takes
-# clips up to 700MB, but the default picker answers a request body over 32MiB
-# with 413; a larger upload needs a picker with a higher --max-request-body-size
-# in serving.endpointPicker. A ModelService that selects the deployment exposes
-# it to callers:
+# its model card gives, tuned for many concurrent requests, except the clip
+# size limit. The model card's is 700MB, but the default picker answers a
+# request body over 32MiB with 413, so this example lowers the engine's limit
+# to match. A ModelService that selects the deployment exposes it to callers:
 #
 #   curl "$OPENAI/audio/transcriptions" -H "authorization: Bearer $KEY" \
 #     -F model=ml-team/cohere-transcribe -F language=en -F file=@speech.wav
+#
+# Known issue: an upload can fail with an error that starts "multipart:
+# NextPart" (https://github.com/modelplaneai/modelplane/issues/731). About one
+# upload in four fails straight after the pickers restart, and #731 suspects
+# the InferenceGateway's retries.
 apiVersion: modelplane.ai/v1alpha1
 kind: ModelDeployment
 metadata:
@@ -56,6 +60,6 @@ spec:
                 - name: VLLM_MAX_AUDIO_DECODE_DURATION_S
                   value: "4000"
                 - name: VLLM_MAX_AUDIO_CLIP_FILESIZE_MB
-                  value: "700"
+                  value: "32"
                 - name: VLLM_MAX_AUDIO_DECODE_BYTES
                   value: "536870912"
