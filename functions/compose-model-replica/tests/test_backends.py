@@ -826,7 +826,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -854,7 +854,98 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
+        },
+    ),
+    BuildCase(
+        name="StandaloneFourGpus",
+        reason=(
+            "A Standalone engine claiming four GPUs keys and names its claim template by those requests, so a "
+            "change from one GPU composes a new template rather than an update the API server rejects."
+        ),
+        backend=native.NativeBackend(),
+        replica=_replica(
+            name="r",
+            namespace="ml-team",
+            cluster_name="cluster-a",
+            labels=None,
+            model_cache_ref=None,
+            serving=None,
+            engines=[
+                v1alpha1.Engine(
+                    name="main",
+                    copies=1,
+                    members=[
+                        v1alpha1.Member(
+                            role="Standalone",
+                            nodePoolName="frontier",
+                            deviceRequests=[
+                                v1alpha1.DeviceRequest(
+                                    name="gpu",
+                                    deviceClassName="gpu.nvidia.com",
+                                    count=4,
+                                    selectors=[
+                                        v1alpha1.Selector(
+                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
+                                        )
+                                    ],
+                                )
+                            ],
+                            template=v1alpha1.Template(
+                                spec=v1alpha1.Spec(
+                                    containers=[
+                                        v1alpha1.Container(
+                                            name="engine",
+                                            image="vllm/vllm-openai:latest",
+                                            args=["--model=Qwen/Qwen3-0.6B"],
+                                        )
+                                    ]
+                                )
+                            ),
+                        )
+                    ],
+                )
+            ],
+        ),
+        provider_config="cluster-a-pc",
+        serving_label="r",
+        stack="Standard",
+        want={
+            "workload-native-main": _deployment(
+                name="r-main-bb4e3",
+                claim_template_name="r-main-standalone-devices-7a17a-45687",
+                replicas=1,
+                pod_metadata={
+                    "labels": {
+                        "modelplane.ai/engine": "main",
+                        "modelplane.ai/role": "Standalone",
+                        "modelplane.ai/serving": "r",
+                        "modelplane.ai/workload": "r-main-bb4e3",
+                    }
+                },
+                containers=[
+                    {
+                        "name": "engine",
+                        "image": "vllm/vllm-openai:latest",
+                        "args": ["--model=Qwen/Qwen3-0.6B"],
+                        "ports": [{"name": "http", "containerPort": 8000}],
+                        "volumeMounts": [{"name": "dshm", "mountPath": "/dev/shm"}],
+                        "readinessProbe": {
+                            "httpGet": {"path": "/health", "port": 8000},
+                            "initialDelaySeconds": 30,
+                            "periodSeconds": 10,
+                            "timeoutSeconds": 5,
+                        },
+                        "resources": {"claims": [{"name": "devices"}]},
+                    }
+                ],
+                volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
+            ),
+            "resource-claim-main-standalone-7a17a": _claim_template(
+                name="r-main-standalone-devices-7a17a-45687", count=4
+            ),
         },
     ),
     BuildCase(
@@ -914,7 +1005,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -940,7 +1031,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # serving.port moves the engine's default http port, so the probe and the
@@ -998,7 +1091,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1026,7 +1119,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # A sidecar takes 8000, so the engine declares its http port elsewhere, and
@@ -1095,7 +1190,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1129,7 +1224,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # Containers set their own resources; the engine's sit beside its device
@@ -1204,7 +1301,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1244,7 +1341,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # An unnamed port 8000 on the engine is its http port, not a second entry.
@@ -1305,7 +1404,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1334,7 +1433,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # See #378.
@@ -1398,7 +1499,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1428,7 +1529,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # Two replicas of one deployment on the same cluster, this one and
@@ -1486,7 +1589,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="dep-clusterA-main-3d1d5",
-                claim_template_name="dep-clusterA-main-standalone-devices-145eb",
+                claim_template_name="dep-clusterA-main-standalone-devices-09b42-6e6a2",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1514,8 +1617,8 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="dep-clusterA-main-standalone-devices-145eb", count=1
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="dep-clusterA-main-standalone-devices-09b42-6e6a2", count=1
             ),
         },
     ),
@@ -1575,7 +1678,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="dep-clusterB-main-d6c52",
-                claim_template_name="dep-clusterB-main-standalone-devices-5a8a8",
+                claim_template_name="dep-clusterB-main-standalone-devices-09b42-08e47",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1603,8 +1706,8 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-standalone": _claim_template(
-                name="dep-clusterB-main-standalone-devices-5a8a8", count=1
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="dep-clusterB-main-standalone-devices-09b42-08e47", count=1
             ),
         },
     ),
@@ -1699,7 +1802,7 @@ BUILD_CASES = [
         want={
             "workload-native-prefill": _deployment(
                 name="r-prefill-d90b0",
-                claim_template_name="r-prefill-standalone-devices-f62af",
+                claim_template_name="r-prefill-standalone-devices-09b42-f9983",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1727,10 +1830,12 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-prefill-standalone": _claim_template(name="r-prefill-standalone-devices-f62af", count=1),
+            "resource-claim-prefill-standalone-09b42": _claim_template(
+                name="r-prefill-standalone-devices-09b42-f9983", count=1
+            ),
             "workload-native-decode": _deployment(
                 name="r-decode-4b27b",
-                claim_template_name="r-decode-standalone-devices-63392",
+                claim_template_name="r-decode-standalone-devices-09b42-87ddf",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1758,7 +1863,9 @@ BUILD_CASES = [
                 ],
                 volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-decode-standalone": _claim_template(name="r-decode-standalone-devices-63392", count=1),
+            "resource-claim-decode-standalone-09b42": _claim_template(
+                name="r-decode-standalone-devices-09b42-87ddf", count=1
+            ),
         },
     ),
     # resources.claims is a list-map keyed on name alone, so N device requests
@@ -1811,7 +1918,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-68356-2cdfb",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1841,7 +1948,7 @@ BUILD_CASES = [
             ),
             # Written out because it's the only claim template that asks for
             # more than GPUs, which is all _claim_template builds.
-            "resource-claim-main-standalone": {
+            "resource-claim-main-standalone-68356": {
                 "spec": {
                     "providerConfigRef": {"kind": "ClusterProviderConfig", "name": "cluster-a-pc"},
                     "readiness": {"policy": "SuccessfulCreate"},
@@ -1849,7 +1956,10 @@ BUILD_CASES = [
                         "manifest": {
                             "apiVersion": "resource.k8s.io/v1",
                             "kind": "ResourceClaimTemplate",
-                            "metadata": {"name": "r-main-standalone-devices-f456f", "namespace": "mp-ml-team-51733"},
+                            "metadata": {
+                                "name": "r-main-standalone-devices-68356-2cdfb",
+                                "namespace": "mp-ml-team-51733",
+                            },
                             "spec": {
                                 "spec": {
                                     "devices": {
@@ -1930,7 +2040,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -1968,7 +2078,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # Kubernetes expands $(VAR) left to right, so Modelplane's own entries must
@@ -2027,7 +2139,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -2068,7 +2180,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # A Standalone engine on a Dynamo cluster with a cache is as valid a P2P
@@ -2133,7 +2247,7 @@ BUILD_CASES = [
         want={
             "workload-native-main": _deployment(
                 name="r-main-bb4e3",
-                claim_template_name="r-main-standalone-devices-f456f",
+                claim_template_name="r-main-standalone-devices-09b42-eaea8",
                 replicas=1,
                 pod_metadata={
                     "labels": {
@@ -2199,7 +2313,9 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     # There's no flag injection or bootstrap. The worker addresses the leader
@@ -2354,7 +2470,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -2414,7 +2530,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -2439,8 +2555,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -2580,7 +2696,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -2640,7 +2756,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -2665,8 +2781,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -2810,7 +2926,10 @@ BUILD_CASES = [
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
                                 "resourceClaims": [
-                                    {"name": "devices", "resourceClaimTemplateName": "r-main-worker-devices-99b8a"}
+                                    {
+                                        "name": "devices",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
+                                    }
                                 ],
                                 "tolerations": [
                                     {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
@@ -2822,7 +2941,7 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # A Grove leader behind a sidecar, and a worker carrying its own ports,
@@ -2983,7 +3102,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -3046,7 +3165,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -3071,8 +3190,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -3214,7 +3333,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -3274,7 +3393,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -3299,8 +3418,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Multi-NIC RDMA nodes need VLLM_HOST_IP from status.podIP so the engine
@@ -3454,7 +3573,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -3514,7 +3633,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -3539,8 +3658,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Grove propagates a clique's labels and annotations to its pods (#378).
@@ -3694,7 +3813,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -3756,7 +3875,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -3781,8 +3900,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # A coordinator-only leader, like a vLLM DP head running
@@ -3968,7 +4087,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -3993,7 +4112,7 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # The scheduler may split a gang across pools when no single pool satisfies
@@ -4136,7 +4255,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -4196,7 +4315,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -4221,8 +4340,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Pointing HF_HUB_CACHE at the mount lets each clique's own --model=<repo>
@@ -4386,7 +4505,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -4478,7 +4597,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -4503,8 +4622,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -4679,7 +4798,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -4771,7 +4890,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -4796,8 +4915,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Each pod publishes itself as a source independently, so the worker needs
@@ -4978,7 +5097,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                        "resourceClaimTemplateName": "r-main-leader-devices-78686-8d5ec",
                                     }
                                 ],
                                 "tolerations": [
@@ -5074,7 +5193,7 @@ BUILD_CASES = [
                                 "resourceClaims": [
                                     {
                                         "name": "devices",
-                                        "resourceClaimTemplateName": "r-main-worker-devices-99b8a",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-78686-a02ac",
                                     }
                                 ],
                                 "tolerations": [
@@ -5099,8 +5218,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # The worker followers never serve, so without the serving label the
@@ -5182,8 +5301,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5226,8 +5345,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -5311,8 +5430,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5350,8 +5469,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # LWS names a LeaderWorkerSet's headless Service after it, so its webhook
@@ -5430,8 +5549,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="lws-qwen2-5-main-b2784-6d975",
                 serving="qwen2.5",
-                leader_claim_template_name="qwen2.5-main-leader-devices-5743a",
-                worker_claim_template_name="qwen2.5-main-worker-devices-4d4ac",
+                leader_claim_template_name="qwen2.5-main-leader-devices-78686-dc441",
+                worker_claim_template_name="qwen2.5-main-worker-devices-78686-84c68",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5474,8 +5593,12 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="qwen2.5-main-leader-devices-5743a", count=8),
-            "resource-claim-main-worker": _claim_template(name="qwen2.5-main-worker-devices-4d4ac", count=8),
+            "resource-claim-main-leader-78686": _claim_template(
+                name="qwen2.5-main-leader-devices-78686-dc441", count=8
+            ),
+            "resource-claim-main-worker-78686": _claim_template(
+                name="qwen2.5-main-worker-devices-78686-84c68", count=8
+            ),
         },
     ),
     # Each member has its own template, so a container the user adds to the
@@ -5557,8 +5680,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5602,8 +5725,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # A Worker doesn't serve, so Modelplane gives it no http port or default
@@ -5690,8 +5813,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5737,8 +5860,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Modelplane is unopinionated about the engine: each member's command passes
@@ -5837,8 +5960,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -5891,8 +6014,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     BuildCase(
@@ -5965,8 +6088,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=2,
                 size=4,
                 leader_containers=[
@@ -6009,8 +6132,8 @@ BUILD_CASES = [
                 ],
                 worker_volumes=[{"name": "dshm", "emptyDir": {"medium": "Memory"}}],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # Only the native and Grove backends wire ModelExpress, and only on Dynamo,
@@ -6086,8 +6209,8 @@ BUILD_CASES = [
             "workload-llmd-main": _leader_worker_set(
                 name="r-main-bb4e3",
                 serving="r",
-                leader_claim_template_name="r-main-leader-devices-f58c6",
-                worker_claim_template_name="r-main-worker-devices-99b8a",
+                leader_claim_template_name="r-main-leader-devices-78686-8d5ec",
+                worker_claim_template_name="r-main-worker-devices-78686-a02ac",
                 replicas=1,
                 size=2,
                 leader_containers=[
@@ -6150,8 +6273,8 @@ BUILD_CASES = [
                     },
                 ],
             ),
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=8),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=8),
+            "resource-claim-main-leader-78686": _claim_template(name="r-main-leader-devices-78686-8d5ec", count=8),
+            "resource-claim-main-worker-78686": _claim_template(name="r-main-worker-devices-78686-a02ac", count=8),
         },
     ),
     # The workload is written inline because its helper has no initContainers,
@@ -6328,7 +6451,7 @@ BUILD_CASES = [
                                         "resourceClaims": [
                                             {
                                                 "name": "devices",
-                                                "resourceClaimTemplateName": "r-main-standalone-devices-f456f",
+                                                "resourceClaimTemplateName": "r-main-standalone-devices-09b42-eaea8",
                                             }
                                         ],
                                         "tolerations": [
@@ -6349,7 +6472,9 @@ BUILD_CASES = [
                     "watch": True,
                 }
             },
-            "resource-claim-main-standalone": _claim_template(name="r-main-standalone-devices-f456f", count=1),
+            "resource-claim-main-standalone-09b42": _claim_template(
+                name="r-main-standalone-devices-09b42-eaea8", count=1
+            ),
         },
     ),
     BuildCase(
@@ -6619,7 +6744,10 @@ BUILD_CASES = [
                                 "schedulerName": "kai-scheduler",
                                 "nodeSelector": {"modelplane.ai/pool": "frontier"},
                                 "resourceClaims": [
-                                    {"name": "devices", "resourceClaimTemplateName": "r-main-worker-devices-99b8a"}
+                                    {
+                                        "name": "devices",
+                                        "resourceClaimTemplateName": "r-main-worker-devices-09b42-16758",
+                                    }
                                 ],
                                 "tolerations": [
                                     {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
@@ -6632,7 +6760,7 @@ BUILD_CASES = [
                 ],
             ),
             "scaling-group-main": _scaling_group(pcs_name="r-main-bb4e3"),
-            "resource-claim-main-worker": _claim_template(name="r-main-worker-devices-99b8a", count=1),
+            "resource-claim-main-worker-09b42": _claim_template(name="r-main-worker-devices-09b42-16758", count=1),
         },
     ),
     # The workload is written inline because its helper has no initContainers,
@@ -6827,7 +6955,7 @@ BUILD_CASES = [
                                             "resourceClaims": [
                                                 {
                                                     "name": "devices",
-                                                    "resourceClaimTemplateName": "r-main-leader-devices-f58c6",
+                                                    "resourceClaimTemplateName": "r-main-leader-devices-09b42-8cf1f",
                                                 }
                                             ],
                                             "tolerations": [
@@ -6897,7 +7025,7 @@ BUILD_CASES = [
                     "watch": True,
                 }
             },
-            "resource-claim-main-leader": _claim_template(name="r-main-leader-devices-f58c6", count=1),
+            "resource-claim-main-leader-09b42": _claim_template(name="r-main-leader-devices-09b42-8cf1f", count=1),
         },
     ),
 ]
@@ -6956,8 +7084,8 @@ def _cpu_replica(*, cpu_request: str | None, count: int) -> v1alpha1.ModelReplic
     )
 
 
-def _gpu_replica() -> v1alpha1.ModelReplica:
-    """A one-engine replica claiming one 80Gi GPU, as BUILD_CASES' StandaloneEngine does."""
+def _gpu_replica(*, count: int) -> v1alpha1.ModelReplica:
+    """A one-engine replica claiming count 80Gi GPUs, as BUILD_CASES' StandaloneEngine does with one."""
     return _replica(
         name="r",
         namespace="ml-team",
@@ -6977,7 +7105,7 @@ def _gpu_replica() -> v1alpha1.ModelReplica:
                             v1alpha1.DeviceRequest(
                                 name="gpu",
                                 deviceClassName="gpu.nvidia.com",
-                                count=1,
+                                count=count,
                                 selectors=[
                                     v1alpha1.Selector(
                                         cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
@@ -7019,7 +7147,7 @@ def test_cpu_claim_capacity() -> None:
 def test_gpu_claim_uncapped() -> None:
     """A GPU claim carries no capacity request: GPUs bind whole devices, and
     a capacity request is the CPU driver's contract, not DRA's generally."""
-    replica = _gpu_replica()
+    replica = _gpu_replica(count=1)
     engine = replica.spec.engines[0]
     obj = base.resource_claim_template(replica, engine, engine.members[0], "cluster-a-pc")
     got = obj.model_dump(exclude_unset=True, by_alias=True)
@@ -7056,7 +7184,7 @@ INVALID_CPU_CLAIM_CASES = [
     InvalidCpuClaimCase(
         name="NoCpuClaim",
         reason="A replica that claims no CPUs has no CPU claim to size.",
-        replica=_gpu_replica(),
+        replica=_gpu_replica(count=1),
         want=None,
     ),
 ]

@@ -20,6 +20,7 @@ serving resources. Backends return provider-kubernetes Objects; the dispatcher
 """
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from typing import Protocol
@@ -486,9 +487,20 @@ def claim_key(engine: v1alpha1.Engine, member: v1alpha1.Member) -> str:
     One per member that claims devices: a member's pods all claim the same
     devices through the same template (a template stamps a fresh claim per
     pod), but an engine's members may claim different devices, or none. The
-    member role disambiguates - an engine has at most one member per role.
+    member role tells an engine's members apart - an engine has at most one
+    member per role.
+
+    The key ends in the hash of the template's spec, as the template's name
+    does. A template's spec is immutable, so changing it needs a new template.
+    Under a new key Crossplane deletes the old template's Object, where a
+    renamed manifest under the same key would leave the old template behind.
     """
-    return f"{_CLAIM_KEY}-{engine.name}-{member_role(member)}"
+    return f"{_CLAIM_KEY}-{engine.name}-{member_role(member)}-{_claim_spec_hash(member)}"
+
+
+def is_claim_key(key: str) -> bool:
+    """Whether key is a member's ResourceClaimTemplate response key; see claim_key."""
+    return key.startswith(f"{_CLAIM_KEY}-")
 
 
 def workload_keys(replica: v1alpha1.ModelReplica, stack: str) -> list[str]:
@@ -854,14 +866,57 @@ def claim_template_name(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine,
     """ResourceClaimTemplate name for a member.
 
     Per-replica, per-engine, per-member-role: derived from the same parts as
-    engine_name (flat, not nested through engine_name's already-hashed result,
-    so the name reads replica-engine-role-devices-hash) so concurrent replicas
-    of the same deployment on one cluster stay distinct. One template serves
-    every pod of the member - a template stamps a fresh claim per pod - but an
-    engine's members may claim different devices, so each claiming member gets
-    its own.
+    engine_name (flat, not nested through engine_name's already-hashed result)
+    so concurrent replicas of the same deployment on one cluster stay distinct.
+    One template serves every pod of the member - a template stamps a fresh
+    claim per pod - but an engine's members may claim different devices, so
+    each claiming member gets its own. The name also carries a hash of the
+    template's spec, so changing it composes a new template; see claim_key.
     """
-    return resource.child_name(_name(replica.metadata), engine.name, member_role(member), _POD_CLAIM_NAME)
+    return resource.child_name(
+        _name(replica.metadata), engine.name, member_role(member), _POD_CLAIM_NAME, _claim_spec_hash(member)
+    )
+
+
+def _claim_spec(member: v1alpha1.Member) -> dict:
+    """The ResourceClaimTemplate spec for a claiming member's device requests.
+
+    Each resolved device request (stamped by compose-model-deployment from the
+    matched InferenceClass claim: DRA devices) becomes one DeviceRequest carrying
+    its DeviceClass, count, and CEL selectors verbatim, and a CPU request
+    carries the engine's cpu request as its capacity.
+    """
+    # Callers (the backends) gate on `if member.deviceRequests`, so it's only
+    # reached for a member that claims devices.
+    assert member.deviceRequests is not None
+    device_requests = []
+    for r in member.deviceRequests:
+        exactly: dict = {"deviceClassName": r.deviceClassName, "count": int(r.count or 1)}
+        selectors = [{"cel": {"expression": s.cel}} for s in (r.selectors or []) if s.cel]
+        if selectors:
+            exactly["selectors"] = selectors
+        if r.deviceClassName == _CPU_DEVICE_CLASS:
+            # dra-driver-cpu's grouped device holds its cores as consumable
+            # capacity, and a claim with no capacity request consumes the
+            # whole device - which the driver refuses while the node's
+            # shared containers (every DaemonSet) need somewhere to run.
+            # So a CPU claim asks for an explicit share: the engine
+            # container's own cpu request, the number the driver's
+            # contract already requires there (the kubelet accounts CPUs
+            # only from requests until KEP-5517). One number, stated
+            # once, sizes the cgroup accounting and the cpuset alike;
+            # invalid_cpu_claim gates on it being present.
+            container = engine_container(member)
+            assert container.resources is not None and container.resources.requests is not None
+            exactly["capacity"] = {"requests": {_CPU_CAPACITY: str(container.resources.requests["cpu"])}}
+        device_requests.append({"name": r.name, "exactly": exactly})
+    return {"devices": {"requests": device_requests}}
+
+
+def _claim_spec_hash(member: v1alpha1.Member) -> str:
+    """A short hash of a claiming member's ResourceClaimTemplate spec; see claim_key."""
+    encoded = json.dumps(_claim_spec(member), sort_keys=True)
+    return hashlib.sha256(encoded.encode()).hexdigest()[:5]
 
 
 def engine_resources(container: v1alpha1.Container, *, claim: bool) -> dict:
@@ -992,44 +1047,16 @@ def resource_claim_template(
 ) -> k8sobjv1alpha1.Object:
     """Compose a DRA ResourceClaimTemplate Object for a member.
 
-    Each resolved device request (stamped by compose-model-deployment from the
-    matched InferenceClass claim: DRA devices) becomes one DeviceRequest carrying
-    its DeviceClass, count, and CEL selectors verbatim. Only called for a member
-    with device requests; a claimless member composes no template. One template
-    serves every pod of the member, and DRA stamps a fresh claim per pod.
+    Only called for a member with device requests; a claimless member composes
+    no template. One template serves every pod of the member, and DRA stamps a
+    fresh claim per pod.
     """
-    # Callers (the backends) gate this on `if member.deviceRequests`, so it's
-    # only reached for a member that claims devices; a claimless member composes
-    # no template.
-    assert member.deviceRequests is not None
-    device_requests = []
-    for r in member.deviceRequests:
-        exactly: dict = {"deviceClassName": r.deviceClassName, "count": int(r.count or 1)}
-        selectors = [{"cel": {"expression": s.cel}} for s in (r.selectors or []) if s.cel]
-        if selectors:
-            exactly["selectors"] = selectors
-        if r.deviceClassName == _CPU_DEVICE_CLASS:
-            # dra-driver-cpu's grouped device holds its cores as consumable
-            # capacity, and a claim with no capacity request consumes the
-            # whole device - which the driver refuses while the node's
-            # shared containers (every DaemonSet) need somewhere to run.
-            # So a CPU claim asks for an explicit share: the engine
-            # container's own cpu request, the number the driver's
-            # contract already requires there (the kubelet accounts CPUs
-            # only from requests until KEP-5517). One number, stated
-            # once, sizes the cgroup accounting and the cpuset alike;
-            # invalid_cpu_claim gates on it being present.
-            container = engine_container(member)
-            assert container.resources is not None and container.resources.requests is not None
-            exactly["capacity"] = {"requests": {_CPU_CAPACITY: str(container.resources.requests["cpu"])}}
-        device_requests.append({"name": r.name, "exactly": exactly})
-
     return wrap_object(
         provider_config,
         {
             "apiVersion": _DRA_API_VERSION,
             "kind": "ResourceClaimTemplate",
             "metadata": {"name": claim_template_name(replica, engine, member), "namespace": remote_namespace(replica)},
-            "spec": {"spec": {"devices": {"requests": device_requests}}},
+            "spec": {"spec": _claim_spec(member)},
         },
     )

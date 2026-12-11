@@ -43,11 +43,23 @@ class Case:
     want: fnv1.RunFunctionResponse
 
 
-def _model_replica(*, copies: int) -> fnv1.Resource:
-    """The ModelReplica XR test-replica in ml-team, replica 0 of my-deployment, with one Standalone engine.
+def _gpu_request() -> v1alpha1.DeviceRequest:
+    """The GPU request compose-model-deployment stamps on test-replica's member, CEL selector and all."""
+    return v1alpha1.DeviceRequest(
+        name="gpu",
+        deviceClassName="gpu.nvidia.com",
+        count=1,
+        selectors=[v1alpha1.Selector(cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0')],
+    )
 
-    The device request's CEL selector is as compose-model-deployment stamps it.
-    """
+
+def _cpu_request() -> v1alpha1.DeviceRequest:
+    """A dra.cpu request, which the engine container must size with a cpu request."""
+    return v1alpha1.DeviceRequest(name="cpu", deviceClassName="dra.cpu", count=1)
+
+
+def _model_replica(*, copies: int, device_request: v1alpha1.DeviceRequest) -> fnv1.Resource:
+    """The ModelReplica XR test-replica in ml-team, replica 0 of my-deployment, with one Standalone engine claiming device_request."""
     xr = v1alpha1.ModelReplica(
         metadata=metav1.ObjectMeta(
             name="test-replica",
@@ -68,18 +80,7 @@ def _model_replica(*, copies: int) -> fnv1.Resource:
                         v1alpha1.Member(
                             role="Standalone",
                             nodePoolName="frontier",
-                            deviceRequests=[
-                                v1alpha1.DeviceRequest(
-                                    name="gpu",
-                                    deviceClassName="gpu.nvidia.com",
-                                    count=1,
-                                    selectors=[
-                                        v1alpha1.Selector(
-                                            cel='device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0'
-                                        )
-                                    ],
-                                ),
-                            ],
+                            deviceRequests=[device_request],
                             template=v1alpha1.Template(
                                 spec=v1alpha1.Spec(
                                     containers=[
@@ -930,6 +931,59 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
+        name="CpuClaimWithoutRequest",
+        reason=(
+            "A serving replica whose dra.cpu claim has no engine cpu request stops with a fatal result that asks "
+            "for one, and reports itself accepted and serving."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=1, device_request=_cpu_request()),
+                resources={
+                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
+                    "resource-claim-main-standalone-11111": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_FATAL,
+                    message=(
+                        "a dra.cpu claim is sized from the engine container's cpu request, and main/standalone sets "
+                        "none: set resources requests and limits cpu to the cores the claim should take, below the "
+                        "device's total so the node's shared containers keep a core"
+                    ),
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllCopiesReady",
+                    message="1 of 1 engine copies ready",
+                ),
+            ],
+        ),
+    ),
+    Case(
         name="DecodeEngineDown",
         reason=(
             "A stored PrefillDecode replica whose decode engine has no ready copy isn't serving, though its "
@@ -1081,7 +1135,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-prefill-10d7e",
-                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        claim_template_name="test-replica-prefill-standalone-devices-09b42-5dfd1",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "prefill",
@@ -1094,15 +1148,15 @@ COMPOSE_CASES = [
                         },
                         init_containers=None,
                     ),
-                    "resource-claim-prefill-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    "resource-claim-prefill-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-09b42-5dfd1"
                     ),
                     "workload-native-decode": _deployment(
                         init_containers=None,
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-decode-44185",
-                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        claim_template_name="test-replica-decode-standalone-devices-09b42-6ca18",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "decode",
@@ -1114,8 +1168,8 @@ COMPOSE_CASES = [
                             "llm-d.ai/role": "decode",
                         },
                     ),
-                    "resource-claim-decode-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    "resource-claim-decode-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-09b42-6ca18"
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
@@ -1244,7 +1298,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-prefill-10d7e",
-                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        claim_template_name="test-replica-prefill-standalone-devices-09b42-5dfd1",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "prefill",
@@ -1257,15 +1311,15 @@ COMPOSE_CASES = [
                         },
                         init_containers=None,
                     ),
-                    "resource-claim-prefill-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    "resource-claim-prefill-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-09b42-5dfd1"
                     ),
                     "workload-native-decode": _deployment(
                         init_containers=[{"name": "stage", "image": "busybox"}],
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-decode-44185",
-                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        claim_template_name="test-replica-decode-standalone-devices-09b42-6ca18",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "decode",
@@ -1277,8 +1331,8 @@ COMPOSE_CASES = [
                             "llm-d.ai/role": "decode",
                         },
                     ),
-                    "resource-claim-decode-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    "resource-claim-decode-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-09b42-6ca18"
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
@@ -1409,7 +1463,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-prefill-10d7e",
-                        claim_template_name="test-replica-prefill-standalone-devices-51762",
+                        claim_template_name="test-replica-prefill-standalone-devices-09b42-5dfd1",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "prefill",
@@ -1422,15 +1476,15 @@ COMPOSE_CASES = [
                         },
                         init_containers=None,
                     ),
-                    "resource-claim-prefill-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-51762"
+                    "resource-claim-prefill-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-prefill-standalone-devices-09b42-5dfd1"
                     ),
                     "workload-native-decode": _deployment(
                         init_containers=[{"name": "proxy", "image": "proxy", "restartPolicy": "Always"}],
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-decode-44185",
-                        claim_template_name="test-replica-decode-standalone-devices-e863a",
+                        claim_template_name="test-replica-decode-standalone-devices-09b42-6ca18",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "decode",
@@ -1442,8 +1496,8 @@ COMPOSE_CASES = [
                             "llm-d.ai/role": "decode",
                         },
                     ),
-                    "resource-claim-decode-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-e863a"
+                    "resource-claim-decode-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-decode-standalone-devices-09b42-6ca18"
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
@@ -1523,7 +1577,7 @@ COMPOSE_CASES = [
             "endpoint picker, and marks none of it ready."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_model_replica(copies=1)),
+            observed=fnv1.State(composite=_model_replica(copies=1, device_request=_gpu_request())),
             required_resources={
                 "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=True)])
             },
@@ -1536,7 +1590,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -1548,8 +1602,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -1609,7 +1663,7 @@ COMPOSE_CASES = [
         reason="A replica keeps its ReplicaObservation once composed, even when its cluster stops publishing an observation of its pool.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "replica-observation": fnv1.Resource(
                         resource=resource.dict_to_struct(
@@ -1634,7 +1688,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -1646,8 +1700,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -1707,7 +1761,7 @@ COMPOSE_CASES = [
         reason="A replica relays that the agent has seen its pods scheduled, and when it first saw their claims allocated on each pool.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "replica-observation": fnv1.Resource(
                         resource=resource.dict_to_struct(
@@ -1797,7 +1851,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -1809,8 +1863,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -1869,7 +1923,7 @@ COMPOSE_CASES = [
         reason="A replica whose observation doesn't match the agent's schema waits for an observation, rather than failing.",
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "replica-observation": fnv1.Resource(
                         resource=resource.dict_to_struct(
@@ -1945,7 +1999,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -1957,8 +2011,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -2022,7 +2076,7 @@ COMPOSE_CASES = [
         name="AgentNotReporting",
         reason="A replica on a cluster whose agent reports on none of its pools composes no ReplicaObservation and reports no ModelPodsScheduled condition.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_model_replica(copies=1)),
+            observed=fnv1.State(composite=_model_replica(copies=1, device_request=_gpu_request())),
             required_resources={
                 "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
             },
@@ -2035,7 +2089,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2047,8 +2101,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -2103,7 +2157,7 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "workload-llmd-main": fnv1.Resource(
                         resource=resource.dict_to_struct(
@@ -2138,7 +2192,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_UNSPECIFIED,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2150,8 +2204,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -2200,7 +2254,7 @@ COMPOSE_CASES = [
         name="ClusterUnresolved",
         reason="Before its cluster resolves, a replica composes nothing and reports waiting, with the XR not ready.",
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_model_replica(copies=1)),
+            observed=fnv1.State(composite=_model_replica(copies=1, device_request=_gpu_request())),
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
@@ -2235,7 +2289,7 @@ COMPOSE_CASES = [
             "not ready."
         ),
         req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(composite=_model_replica(copies=1)),
+            observed=fnv1.State(composite=_model_replica(copies=1, device_request=_gpu_request())),
             required_resources={"cluster": fnv1.Resources(items=[_cluster(provider_config_ref=None, observed=False)])},
         ),
         want=fnv1.RunFunctionResponse(
@@ -2276,11 +2330,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                 },
             ),
             required_resources={
@@ -2295,7 +2349,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_TRUE,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2307,8 +2361,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_UNSPECIFIED),
                     "epp": _epp(
@@ -2360,11 +2414,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2387,7 +2441,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_TRUE,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2399,8 +2453,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2452,11 +2506,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=1),
+                composite=_model_replica(copies=1, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=True, ready_replicas=1),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=False),
                     "epp-config": _observed_object(ready=True),
@@ -2479,7 +2533,7 @@ COMPOSE_CASES = [
                         copies=1,
                         ready=fnv1.READY_TRUE,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2491,8 +2545,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2541,11 +2595,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=2),
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=False, ready_replicas=1),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2568,7 +2622,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2580,8 +2634,93 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
+                    ),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "epp": _epp(
+                        ready=fnv1.READY_TRUE,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Degraded",
+                    message="1 of 2 engine copies ready",
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="ClaimChangedWhileServing",
+        reason=(
+            "With the member's device requests changed, the old claim template observed under the old key, and one "
+            "of two copies ready, the replica keeps serving while the new template is created."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
+                resources={
+                    "workload-native-main": _observed_deployment(ready=False, ready_replicas=1),
+                    "model-route": _observed_object(ready=True),
+                    "resource-claim-main-standalone-11111": _observed_object(ready=True),
+                    "inference-pool": _observed_object(ready=True),
+                    "epp": _observed_object(ready=True),
+                    "epp-config": _observed_object(ready=True),
+                    "epp-role": _observed_object(ready=True),
+                    "epp-rolebinding": _observed_object(ready=True),
+                    "epp-serviceaccount": _observed_object(ready=True),
+                    "epp-service": _observed_object(ready=True),
+                    "epp-disruption-budget": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-main": _deployment(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        copies=2,
+                        name="test-replica-main-6b608",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-main-6b608",
+                        },
+                        init_containers=None,
+                    ),
+                    "model-route": _route(ready=fnv1.READY_TRUE),
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2623,11 +2762,11 @@ COMPOSE_CASES = [
         reason=("With no copy ready, the replica has started but isn't serving, whatever its routing."),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=2),
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=False, ready_replicas=0),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2650,7 +2789,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2662,8 +2801,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2708,11 +2847,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=2),
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=False, ready_replicas=2),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2735,7 +2874,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_UNSPECIFIED,
                         copies=2,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2747,8 +2886,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2790,11 +2929,11 @@ COMPOSE_CASES = [
         reason=("With both copies ready and the routing in place, the replica is serving at full capacity."),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=2),
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=True, ready_replicas=2),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2817,7 +2956,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                         copies=2,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2829,8 +2968,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
@@ -2868,6 +3007,91 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
+        name="ClaimChangedAllReady",
+        reason=(
+            "With every copy ready and the changed claim template not yet observed, the replica serves but isn't "
+            "ready until the new template is: ModelServing is True and ModelReady is False, rolling out."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
+                resources={
+                    "workload-native-main": _observed_deployment(ready=True, ready_replicas=2),
+                    "model-route": _observed_object(ready=True),
+                    "resource-claim-main-standalone-11111": _observed_object(ready=True),
+                    "inference-pool": _observed_object(ready=True),
+                    "epp": _observed_object(ready=True),
+                    "epp-config": _observed_object(ready=True),
+                    "epp-role": _observed_object(ready=True),
+                    "epp-rolebinding": _observed_object(ready=True),
+                    "epp-serviceaccount": _observed_object(ready=True),
+                    "epp-service": _observed_object(ready=True),
+                    "epp-disruption-budget": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-main": _deployment(
+                        ready=fnv1.READY_TRUE,
+                        copies=2,
+                        name="test-replica-main-6b608",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-main-6b608",
+                        },
+                        init_containers=None,
+                    ),
+                    "model-route": _route(ready=fnv1.READY_TRUE),
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_UNSPECIFIED, name="test-replica-main-standalone-devices-09b42-19c8b"
+                    ),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "epp": _epp(
+                        ready=fnv1.READY_TRUE,
+                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                    ),
+                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="RollingOut",
+                    message="2 of 2 engine copies ready",
+                ),
+            ],
+        ),
+    ),
+    Case(
         name="ObservationComposedWhileServing",
         reason=(
             "A serving replica keeps serving at full capacity when the agent starts reporting on its pool, while the "
@@ -2875,11 +3099,11 @@ COMPOSE_CASES = [
         ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
-                composite=_model_replica(copies=2),
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
                 resources={
                     "workload-native-main": _observed_deployment(ready=True, ready_replicas=2),
                     "model-route": _observed_object(ready=True),
-                    "resource-claim-main-standalone": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
                     "inference-pool": _observed_object(ready=True),
                     "epp": _observed_object(ready=True),
                     "epp-config": _observed_object(ready=True),
@@ -2902,7 +3126,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                         copies=2,
                         name="test-replica-main-6b608",
-                        claim_template_name="test-replica-main-standalone-devices-e609d",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
                         labels={
                             "modelplane.ai/deployment": "my-deployment",
                             "modelplane.ai/engine": "main",
@@ -2914,8 +3138,8 @@ COMPOSE_CASES = [
                         init_containers=None,
                     ),
                     "model-route": _route(ready=fnv1.READY_TRUE),
-                    "resource-claim-main-standalone": _claim_template(
-                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-e609d"
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
                     ),
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
