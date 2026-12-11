@@ -30,7 +30,7 @@ import re
 import sys
 
 SAMPLE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s")
-LE = re.compile(r'le="([^"]*)"')
+LE = re.compile(r'[{,]le="([^"]*)"')
 
 
 def _bound(le: str) -> float:

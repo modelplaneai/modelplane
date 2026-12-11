@@ -135,9 +135,9 @@ PUBLISHED_CASES = [
     ),
     PublishedCase(
         name="Picker",
-        reason="The llm-d endpoint picker v0.9.0 publishes every name the picker mapping reads.",
+        reason="The llm-d endpoint picker v1.1.0 publishes every name the picker mapping reads.",
         mapping="modelplane-picker",
-        file="picker-v0.9.0.json",
+        file="picker-v1.1.0.json",
         want=[],
     ),
     PublishedCase(
