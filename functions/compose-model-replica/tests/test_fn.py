@@ -2640,7 +2640,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
@@ -3059,7 +3059,7 @@ COMPOSE_CASES = [
                     "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
                     "epp": _epp(
                         ready=fnv1.READY_TRUE,
-                        config_checksum="c4f1cefa4a1fe67069eaa6e9dde3e5b9bc7e79d3f807ecd076dd021259b2ab39",
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
                     ),
                     "epp-config": _epp_config(ready=fnv1.READY_TRUE),
                     "epp-role": _epp_role(ready=fnv1.READY_TRUE),
