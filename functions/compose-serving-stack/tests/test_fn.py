@@ -461,7 +461,7 @@ def _ai_gateway_crds(*, ready: fnv1.Ready) -> fnv1.Resource:
                         "chart": {
                             "name": "ai-gateway-crds-helm",
                             "repository": "oci://docker.io/envoyproxy",
-                            "version": "v1.1.0",
+                            "version": "v1.3.0",
                         },
                         "namespace": "envoy-ai-gateway-system",
                         "wait": True,
@@ -1404,6 +1404,8 @@ def _collector_config(
                     "memory_limiter",
                     "resource/cluster",
                     "transform/identity",
+                    "filter/gateway-stale",
+                    "transform/gateway-backend",
                     "transform/modelplane",
                     "groupbyattrs/identity",
                     "filter/modelplane",
@@ -1659,6 +1661,33 @@ def _collector_config(
                         ],
                     }
                 ]
+            },
+            "filter/gateway-stale": {
+                "metric_conditions": [
+                    'metric.name == "gen_ai_server_request_duration_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                    'metric.name == "gen_ai_server_time_to_first_token_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                    'metric.name == "gen_ai_server_time_per_output_token_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                ],
+            },
+            "transform/gateway-backend": {
+                "metric_statements": [
+                    {
+                        "context": "datapoint",
+                        "statements": [
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_request_duration_seconds"',
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_time_to_first_token_seconds"',
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_time_per_output_token_seconds"',
+                        ],
+                    },
+                    {
+                        "context": "metric",
+                        "statements": [
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_request_duration_seconds"',
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_time_to_first_token_seconds"',
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_time_per_output_token_seconds"',
+                        ],
+                    },
+                ],
             },
             "transform/modelplane": {
                 "metric_statements": [
@@ -2648,7 +2677,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.8.4",
+                                            "version": "v1.10.0",
                                         },
                                         "namespace": "envoy-gateway-system",
                                         "values": {
@@ -2709,7 +2738,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "ai-gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.1.0",
+                                            "version": "v1.3.0",
                                         },
                                         "namespace": "envoy-ai-gateway-system",
                                         "values": {
@@ -4028,7 +4057,7 @@ COMPOSE_CASES = [
                                         "chart": {
                                             "name": "gateway-helm",
                                             "repository": "oci://docker.io/envoyproxy",
-                                            "version": "v1.8.4",
+                                            "version": "v1.10.0",
                                         },
                                         "namespace": "envoy-gateway-system",
                                         "values": {
@@ -4758,7 +4787,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="3fa1d749afe4119b",
+                        config_hash="671e2f131162ce3a",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5077,7 +5106,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                     ),
                     "collector": _collector(
-                        config_hash="70626da52676ee4a",
+                        config_hash="03aeb17222e88fbc",
                         volumes=[
                             {"name": "config", "configMap": {"name": "modelplane-collector"}},
                             {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -5364,7 +5393,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="28d926180d9a6a07",
+                        config_hash="9630c4b085dadee6",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5627,7 +5656,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="72f7544255eb6139",
+                        config_hash="6b3a302b1b21f480",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5918,7 +5947,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="3fa1d749afe4119b",
+                        config_hash="671e2f131162ce3a",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,

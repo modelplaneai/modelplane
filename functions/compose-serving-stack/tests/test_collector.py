@@ -153,6 +153,8 @@ def _config(
                     "memory_limiter",
                     "resource/cluster",
                     "transform/identity",
+                    "filter/gateway-stale",
+                    "transform/gateway-backend",
                     "transform/modelplane",
                     "groupbyattrs/identity",
                     "filter/modelplane",
@@ -435,6 +437,33 @@ def _config(
                         ],
                     }
                 ]
+            },
+            "filter/gateway-stale": {
+                "metric_conditions": [
+                    'metric.name == "gen_ai_server_request_duration_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                    'metric.name == "gen_ai_server_time_to_first_token_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                    'metric.name == "gen_ai_server_time_per_output_token_seconds" and datapoint.flags == FLAG_NO_RECORDED_VALUE',
+                ],
+            },
+            "transform/gateway-backend": {
+                "metric_statements": [
+                    {
+                        "context": "datapoint",
+                        "statements": [
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_request_duration_seconds"',
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_time_to_first_token_seconds"',
+                            'delete_key(datapoint.attributes, "gen_ai_backend") where metric.name == "gen_ai_server_time_per_output_token_seconds"',
+                        ],
+                    },
+                    {
+                        "context": "metric",
+                        "statements": [
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_request_duration_seconds"',
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_time_to_first_token_seconds"',
+                            'aggregate_on_attributes("sum") where metric.name == "gen_ai_server_time_per_output_token_seconds"',
+                        ],
+                    },
+                ],
             },
             "transform/modelplane": {
                 "metric_statements": [
@@ -1269,7 +1298,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="22c1ddf72adb50c0",
+                    config_hash="bf9f20dbf7395c33",
                     volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                     volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                     env_from=None,
@@ -1314,7 +1343,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="bebcec895ec61a18",
+                    config_hash="0ea380e9f77800b0",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -1381,7 +1410,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="b7fa36179085e000",
+                    config_hash="ef7d68c65dc5ffd0",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-vendor", "secret": {"secretName": "vendor-token"}},

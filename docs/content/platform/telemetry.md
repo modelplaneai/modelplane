@@ -37,13 +37,17 @@ caller sent, `<namespace>/<service>`, and `model` is the deployment the
 gateway sent the request to, `<namespace>/<deployment>`. For an external
 endpoint, `model` is the endpoint's `spec.model` when set, and otherwise the
 caller's name, the same as `service`.
+The collector sums each deployment's replicas, so the latency series aren't
+split by replica.
 `modelplane_frontend_requests_active` is counted per `ModelService` instead. Its
 `service` label is the service's name alone, and it has the same `namespace`
 label as an engine's series: the team's namespace as it's mirrored on the
 inference cluster, such as `mp-ml-team-51733`. The namespace in the latency
 series' `service` is the team's own, such as `ml-team`, so the two don't join on it.
 
-Each replica publishes its own series, so combine them in your query. Which
+Each replica publishes its own series, so combine them in your query. The
+gateway's latency series are already summed across replicas, but each gateway
+proxy pod still publishes its own, so combine those too. Which
 combination is right follows from what the metric measures:
 
  - `sum by (deployment)`, for anything counted, such as requests, tokens, or queue depth.
@@ -292,7 +296,7 @@ Modelplane has no dashboards of its own. What it exports is counters and histogr
 your backend derives the rates and quantiles at query time. To precompute them instead,
 export to Prometheus and write recording rules there.
 
-The gateway's histograms have fixed upper buckets (AI Gateway v1.1.0):
+The gateway's histograms have fixed upper buckets (Agent Router v1.3.0):
 
 - Request duration: 81.92 seconds
 - Time to first token: 60 seconds
