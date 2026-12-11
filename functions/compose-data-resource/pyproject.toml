@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "compose-data-resource"
 version = "0.0.0"
-description = "Mark an InferenceClass as ready."
+description = "Accept a data resource and mark it ready."
 requires-python = ">=3.11,<3.14"
 license = "Apache-2.0"
 dependencies = [
