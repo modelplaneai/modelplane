@@ -135,6 +135,13 @@ KV transfer, and disaggregation mode all live in the engine's flags, written by
 the user. A new engine, or a new form of parallelism released tomorrow, should
 just work.
 
+The [Dynamo stack](./serving-stacks.md) is a bounded exception: its generated
+runtime sidecar needs a recognized native engine protocol, port and model
+metadata. Modelplane inspects supported native launchers and image names before
+placement, and passes the engine launch through unchanged. New or opaque native
+interfaces need a Dynamo adapter change. Standard retains the engine-agnostic
+contract above.
+
 **The workload and serving mechanisms are an implementation detail.** What
 Modelplane composes from a ModelDeployment (Deployment, LeaderWorkerSet,
 Service, InferencePool, the orchestrator that gangs multi-node pods) isn't named

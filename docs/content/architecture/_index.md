@@ -126,9 +126,11 @@ provider resources and plain Kubernetes objects. A `ModelDeployment` is the
 clearest example. Its function schedules the replicas, then composes a
 `ModelReplica` for each, and a `ModelEndpoint` for each replica that's ready to
 serve. Each `ModelReplica` function composes the serving workload onto its target
-workload cluster through provider-kubernetes: a Deployment for single-node, or,
-for multi-node, a LeaderWorkerSet or a Grove PodCliqueSet depending on the
-cluster's [serving stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}}).
+workload cluster through provider-kubernetes: a Deployment or LeaderWorkerSet for
+Standard routing, or one `DynamoGraphDeployment` per replica for Dynamo routing.
+Explicit `Dynamo` routing requires a Dynamo cluster; `EndpointPicker` requires
+Standard. Unified with no router uses the selected
+[cluster stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}}) default.
 
 ```mermaid
 flowchart TD

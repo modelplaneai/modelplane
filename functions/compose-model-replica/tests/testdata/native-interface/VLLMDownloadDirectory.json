@@ -1,0 +1,29 @@
+{
+  "name": "VLLMDownloadDirectory",
+  "reason": "A flag value whose basename is vllm is not a new launcher and must not hide preceding gRPC flags.",
+  "container": {
+    "name": "engine",
+    "image": "vllm/vllm-openai:v0.32.0",
+    "command": [
+      "vllm",
+      "serve"
+    ],
+    "args": [
+      "Qwen/Qwen3-0.6B",
+      "--grpc-port=30001",
+      "--download-dir=/data/vllm"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "vllm",
+      "grpc_port": 30001
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001"
+    ],
+    "system_port": 9090
+  }
+}

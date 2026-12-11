@@ -58,14 +58,20 @@ spec:
             #   declares its http port elsewhere, and if the engine's http port is
             #   elsewhere, a container beside it declares the serving port.
             # - The engine may name the serving port only http.
-            - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || m.template.spec.containers.filter(c, has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() + (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) <= 1))"
+            - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || ((!has(self.serving) || !has(self.serving.router)) && self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || m.template.spec.containers.exists(c, c.name == 'engine' && ((has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'grpc')) || (has(c.readinessProbe) && has(c.readinessProbe.grpc))))))) || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || m.template.spec.containers.filter(c, has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() + (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) <= 1))"
               message: "at most one container in a serving pod may declare the serving port (serving.port, 8000 by default)"
-            - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || (!m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) && (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) == 0) || m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000)))))"
+            - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || ((!has(self.serving) || !has(self.serving.router)) && self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || m.template.spec.containers.exists(c, c.name == 'engine' && ((has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'grpc')) || (has(c.readinessProbe) && has(c.readinessProbe.grpc))))))) || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || (!m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) && (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) == 0) || m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000)))))"
               message: "when another container declares the serving port, the engine container must declare its 'http' port on a different port"
-            - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000))) || m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) || (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) > 0))"
+            - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || ((!has(self.serving) || !has(self.serving.router)) && self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || m.template.spec.containers.exists(c, c.name == 'engine' && ((has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'grpc')) || (has(c.readinessProbe) && has(c.readinessProbe.grpc))))))) || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000))) || m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) || (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) > 0))"
               message: "when the engine container's 'http' port isn't the serving port, another container in its pod must declare the serving port"
-            - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000) && has(p.name) && p.name != 'http'))))"
+            - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || ((!has(self.serving) || !has(self.serving.router)) && self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || m.template.spec.containers.exists(c, c.name == 'engine' && ((has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'grpc')) || (has(c.readinessProbe) && has(c.readinessProbe.grpc))))))) || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000) && has(p.name) && p.name != 'http'))))"
               message: "the engine container may name the serving port only 'http'"
+            - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.name != 'frontend')"
+              message: "Dynamo reserves engine name frontend for its router component"
+            - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, m.template.spec.containers.all(c, !(c.name in ['main', 'runtime'])) && (!has(m.template.spec.initContainers) || m.template.spec.initContainers.all(c, !(c.name in ['main', 'runtime'])))))"
+              message: "Dynamo reserves container names main and runtime for generated containers"
+            - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, !has(m.template.metadata) || !has(m.template.metadata.annotations) || !('dynamo.nvidia.com/gpu-power-limit' in m.template.metadata.annotations)))"
+              message: "Dynamo gpu-power-limit annotations are incompatible with Modelplane DRA claims"
             properties:
               clusterName:
                 type: string
@@ -92,18 +98,13 @@ spec:
               serving:
                 type: object
                 x-kubernetes-validations:
-                - rule: "!has(self.endpointPicker) || (has(self.router) && self.router == 'EndpointPicker')"
-                  message: "serving.endpointPicker may only be set when serving.router is EndpointPicker"
-                - rule: "!has(self.router) || has(self.endpointPicker)"
-                  message: "serving.router EndpointPicker requires serving.endpointPicker with its template"
-                - rule: "self.mode != 'PrefillDecode' || (has(self.router) && self.router == 'EndpointPicker')"
-                  message: "PrefillDecode serving requires serving.router EndpointPicker and serving.endpointPicker"
-                description: >-
-                  Serving, inherited verbatim from the parent
-                  ModelDeployment. Both modes front the serving pods with an
-                  InferencePool and an endpoint picker, which endpointPicker
-                  can configure. PrefillDecode also role-labels the engine
-                  each marks with its phase.
+                - rule: '!has(self.endpointPicker) || (has(self.router) && self.router == ''EndpointPicker'')'
+                  message: serving.endpointPicker may only be set when serving.router is EndpointPicker
+                - rule: '!has(self.router) || self.router != ''EndpointPicker'' || has(self.endpointPicker)'
+                  message: serving.router EndpointPicker requires serving.endpointPicker with its template
+                - rule: self.mode != 'PrefillDecode' || has(self.router)
+                  message: PrefillDecode serving requires an explicit router
+                description: "Routing configuration inherited by each replica. Unified defaults to the selected cluster stack's router. PrefillDecode requires explicit Dynamo or EndpointPicker routing. EndpointPicker requires a Standard cluster. Dynamo-specific components are generated by the cluster stack."
                 properties:
                   mode:
                     type: string
@@ -111,17 +112,16 @@ spec:
                     default: Unified
                   router:
                     type: string
-                    enum: [EndpointPicker]
+                    enum:
+                    - EndpointPicker
+                    - Dynamo
+                    description: "Optional under Unified: the cluster stack chooses its native router. Dynamo requires a Dynamo-enabled cluster. EndpointPicker requires a Standard cluster and serving.endpointPicker. PrefillDecode requires an explicit router."
                   port:
                     type: integer
                     minimum: 1
                     maximum: 65535
                     default: 8000
-                    description: >-
-                      The port every serving pod receives requests on, where the
-                      InferencePool sends them. The engine serves its API there unless
-                      a container in front of it, such as a sidecar, declares this port.
-                      Defaults to 8000.
+                    description: "The native HTTP serving port used on Standard clusters by EndpointPicker and its InferencePool. Defaults to 8000. Dynamo frontend routing uses the operator-managed frontend Service."
                   endpointPicker:
                     type: object
                     required: [template]
@@ -154,6 +154,7 @@ spec:
                                     image:
                                       type: string
                                       minLength: 1
+                                      maxLength: 2048
                                     command:
                                       type: array
                                       items:
@@ -500,6 +501,7 @@ spec:
                                         image:
                                           type: string
                                           minLength: 1
+                                          maxLength: 2048
                                         command:
                                           type: array
                                           items:

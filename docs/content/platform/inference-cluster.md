@@ -162,42 +162,115 @@ eks-us-east   EKS      Available   Provisioning   Pending             True     F
 
 ## Serving stack
 
-`spec.stack` selects the serving layer the cluster runs: `Standard` (the default)
+`spec.stack` selects the serving capabilities the cluster installs: `Standard` (the default)
 or `Dynamo`. The field is immutable, so recreate the cluster to change it.
 
-Both stacks compose a single-node engine the same way, as a Deployment, and front
-it the same way, with Gateway API and an endpoint picker. They differ in how they
-run a multi-node gang and distribute its weights:
+Standard composes a single-node engine as a Deployment and a multi-node gang as
+a LeaderWorkerSet. An endpoint picker selects an engine for each request
+through an InferencePool.
 
-- **Standard** composes a gang as a LeaderWorkerSet. It has no gang scheduler, so
-  the pods schedule independently.
-- **Dynamo** installs NVIDIA's [Grove](https://github.com/ai-dynamo/grove) and the
-  [KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler) in place of the
-  LeaderWorkerSet controller, and composes a gang as a Grove `PodCliqueSet` that
-  they gang-schedule all-or-nothing and topology-aware. It also runs a
-  [ModelExpress](https://github.com/ai-dynamo/modelexpress) server that moves
-  weights between replicas over the fabric. A later replica pulls a model from a
-  peer's GPU rather than reading storage again.
+Standard uses Deployments and LeaderWorkerSets with llm-d routing. Dynamo uses
+one `DynamoGraphDeployment` per `ModelReplica`, including a generated frontend
+and a component for every engine. The operator owns runtime discovery, workloads
+and Grove scheduling. Modelplane owns device claims and placement.
 
-A `ModelDeployment` looks the same on either stack. On `Dynamo` an engine can
-opt into peer-to-peer weight loading with `--load-format modelexpress`. An
-engine that does this will work on `Standard` too, but won't load weights
-peer-to-peer. See
-[model caching]({{< ref "/models/model-cache.md#accelerating-with-modelexpress" >}})
-for more details.
+Each multi-node prefill or decode engine has its own `PodCliqueScalingGroup`.
+Modelplane selects Grove's `Coherent` update strategy so rolling updates
+coordinate availability across prefill and decode. The pinned operator
+accepts this through the DGD annotation
+`nvidia.com/grove-update-strategy: Coherent`.
 
-{{< hint "note" >}}
-A multi-node gang on `Dynamo` derives its node rank from Grove's
-`GROVE_PCLQ_POD_INDEX`, because Modelplane doesn't inject `$(MODELPLANE_RANK)`
-there yet. This is a temporary gap, not by design:
-[#418](https://github.com/modelplaneai/modelplane/issues/418) tracks closing it,
-so a gang command reads the same on both stacks.
-[Multi-node deployments]({{< ref "/models/model-deployment.md#multi-node" >}}) show
-the rank a gang computes until then.
-{{< /hint >}}
+A deployment requests Dynamo routing with `serving.router: Dynamo`. Placement
+considers only Dynamo clusters for that router. Explicit `EndpointPicker`
+routing requires Standard. Unified with no router uses the selected stack's
+default: the existing llm-d picker on Standard and a generated frontend on Dynamo.
+PrefillDecode requires an explicit router. Placement and retained assignments
+exclude stacks incompatible with the native template. An HTTP-only template
+uses Standard. A compatible deployment with no router can span both stacks
+under one ModelService, with different routing policy, readiness and metrics.
+Set an explicit router when the deployment requires the same router for every replica.
+When an edited template is invalid on every selected stack, Modelplane keeps
+existing valid replicas on their selected clusters and reports `InvalidTemplate`
+in `ReplicasScheduled` and `ReplicasReady`. Their accepted specs keep serving
+until the template is fixed. Removing a cluster or pool, draining a cluster, or
+scaling down still removes replicas. With no valid children to keep, the
+usual placement failure is reported. A valid template can move to another
+compatible stack.
 
-Composing a full Dynamo graph deployment, for its frontend and request routing,
-is planned.
+
+Supply native vLLM or SGLang engine images, commands and arguments. Modelplane
+recognizes the backend from a native launcher, falling back to an identifiable
+engine image name. All engines in one graph must use the same backend. An
+unrecognized or mixed backend is ineligible for Dynamo before placement and
+fails direct replica composition before workload creation. Standard accepts
+arbitrary engine images and launches.
+
+Serving members must enable their native gRPC listener. Declare its `grpc`
+container port or a concrete `--grpc-port`; a declared gRPC readiness port is
+also accepted. Conflicting declarations fail composition. Modelplane preserves
+engine flags and authored probes. It injects a matching native init sidecar
+named `runtime` with `restartPolicy: Always`. Compute-only Workers never receive
+a runtime, even when they share native gRPC flags with the Leader. Names `main` and `runtime` are reserved across
+regular and init containers; engine name `frontend` is reserved for the router.
+Application sidecars and other init containers pass through.
+
+Modelplane generates one frontend replica with KV routing and its HTTP Service
+on port 8000. Enable matching KV events in the native engine for complete cache
+routing data. Modelplane preserves the engine flags you supply.
+Do not supply `EndpointPicker` configuration with `router: Dynamo`. The API has no
+`serving.dynamo` block and no frontend, backend or runtime-version override.
+The stack pins operator chart `1.9.0-dev.20261209.g8d8c6cf` and matching frontend
+and sidecar nightly images tagged `20261209-8d8c6cf`. Modelplane supplies runtime
+version `1.9.0` for those dated image tags. Engine image versions are independent.
+
+This integration does not expose component checkpoint, GPU-memory sharing or
+failover configuration, or install Snapshot infrastructure. Using DGD does not
+enable those features automatically. Mid-stream request recovery has not been
+validated here.
+
+The collector scrapes the native engine's declared `http` or `metrics` port and
+the runtime sidecar's `system` port. Enable the engine's Prometheus endpoint in
+its own launch configuration and declare its port:
+
+```yaml
+ports:
+- name: metrics
+  containerPort: 8001
+```
+
+Modelplane does not add engine metrics flags. The runtime sidecar and frontend
+share the configured ModelCache for model metadata; their
+authored volume mounts are preserved. The runtime shares engine mounts. Known
+Hugging Face credential variables and every Secret-backed engine env entry,
+along with referenced env dependencies, reach generated model consumers in
+authored order. Conflicting settings across serving members are rejected.
+The frontend runs in a separate pod without arbitrary engine volumes or file
+credentials. Hub protocols remain limited to those the pinned Dynamo runtime
+supports.
+
+Changing the inferred backend, component set, roles, or node count replaces the
+graph because those fields are immutable in DGD. Commands, copy counts and
+image updates keep the graph identity. Replacement releases the old graph's
+GPUs and can interrupt serving until the new frontend and engines are ready.
+ModelDeployment propagates the edit to all ModelReplicas in one reconcile, so
+all replicas may be interrupted at once, even across clusters. Increasing
+`spec.replicas` does not protect against this deployment-wide outage.
+During that interruption, `ModelServing` and `ModelReady` report `ReplacingGraph`.
+The reason remains after the old graph is deleted, until the new graph can serve.
+`Coherent` coordinates ordinary rolling updates within one graph; it does not
+stagger graph replacements across ModelReplicas. GPU power-limit annotations
+are rejected because Modelplane binds devices through DRA claims.
+
+For a multi-node Dynamo engine, `$(MODELPLANE_LEADER_ADDRESS)` and
+`$(MODELPLANE_RANK)` alias the operator's topology variables. Use the aliases in
+`command`, `args`, or later `env` entries. The pinned operator preserves authored
+environment order and puts topology values before the aliases. Each member template defines its native command and probes, with a separate
+node pool and DRA claim. Modelplane injects the runtime sidecars. Multi-node sidecar support in the pinned nightly is experimental.
+See [multi-node serving on Dynamo]({{< ref "/guides/serving-multi-node-on-dynamo.md" >}}).
+
+Dynamo engines can opt into peer-to-peer weight loading with
+`--load-format modelexpress`. See
+[model caching]({{< ref "/models/model-cache.md#accelerating-with-modelexpress" >}}).
 
 ## Capacity reservations
 

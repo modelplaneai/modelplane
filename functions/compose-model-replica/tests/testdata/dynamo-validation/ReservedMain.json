@@ -1,0 +1,75 @@
+{
+  "name": "ReservedMain",
+  "reason": "Generated engine names cannot collide with application containers.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "vllm/vllm-openai:v0.32.0",
+                      "command": [
+                        "vllm",
+                        "serve"
+                      ],
+                      "args": [
+                        "--model",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001"
+                      ],
+                      "readinessProbe": {
+                        "grpc": {
+                          "port": 30001
+                        },
+                        "periodSeconds": 5
+                      }
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    },
+                    {
+                      "name": "main",
+                      "image": "logger:1"
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo reserves container names main and runtime for generated containers"
+}

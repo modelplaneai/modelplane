@@ -13,19 +13,30 @@ across clusters and clouds. A serving stack owns what happens inside one
 cluster, turning a stock engine into a routable serving instance. I propose we
 add support for NVIDIA Dynamo as a serving stack.
 
-The proposal is phased, so we deliver value now rather than waiting on one large
-integration:
+The Dynamo stack composes one `DynamoGraphDeployment` per ModelReplica. Engines
+keep their native images and launches. Modelplane recognizes supported native engine interfaces,
+injects matching runtime init sidecars, and generates a frontend. Explicit
+`router: Dynamo` requires a Dynamo cluster; explicit `EndpointPicker` requires
+Standard. With no router, Unified uses a compatible cluster's stack default.
+Placement and retention reject clusters whose stack cannot lower the template.
+When no selected stack accepts an edited template, existing replicas keep their
+accepted specs on clusters that still exist, remain selected and support those
+specs. `ReplicasScheduled` and `ReplicasReady` report `InvalidTemplate` with the
+stack validation errors. Cluster removal, pool removal, NoExecute drains and
+scale-down still remove replicas. With no valid children to keep, scheduling
+reports the usual placement failure. A template valid on a selected stack can
+move there normally.
+A plain HTTP engine remains eligible for Standard, not Dynamo.
 
-1. **Now — à la carte.** A platform team opts a cluster into a `Dynamo` serving
-   stack, and Modelplane drives stock engines with Dynamo's standalone
-   components: Grove + kai-scheduler for multi-node placement, ModelExpress for
-   weight distribution. No change to the ML-facing API.
-2. **In parallel — the gaps.** Two changes Dynamo already has in flight let a
-   `ModelDeployment` land on a full `DynamoGraphDeployment` (DGD) without
-   changing that API or what the engine runs.
-3. **Then — the DGD.** The same `Dynamo` cluster opt-in graduates to composing
-   full DGDs, so Modelplane's users get Dynamo's frontend and routing while the
-   API they write stays exactly what it is today.
+One deployment may span both stacks when its native templates satisfy both
+contracts. Behind the same ModelService its Standard replicas use llm-d and its
+Dynamo replicas use the generated frontend. Routing policy, readiness and metrics
+differ between them. An explicit router constrains placement to one stack when
+the deployment requires uniform routing behavior.
+
+This updates the original staged integration: explicit Leader/Worker templates
+and native sidecars are available in the pinned nightly. The sidecar path is
+experimental; Modelplane does not substitute the in-process Dynamo engine runtime.
 
 ## Background
 
@@ -79,49 +90,55 @@ this proposal calls Standard.
 What's changed since is the shape of the API. [Unopinionated
 ModelDeployments](./unopinionated-deployments.md) stopped describing a stack's
 configuration and started describing an engine: `Standalone`, or a `Leader` and a
-`Worker`, each with a command Modelplane passes through untouched. A
-`ModelDeployment` names no stack, and Modelplane derives no engine flags from it.
+`Worker`, each with a command Modelplane passes through untouched. Dynamo's native
+sidecar mode now preserves that engine contract in a DGD.
 
-That turns the question around. Instead of asking what every stack has in common,
-we ask whether a given one can run what a `ModelDeployment` already describes:
-two pod specs, two commands, and a way for a worker to find its leader. Grove and
-kai-scheduler can, which is why the first phase needs no API change. A DGD can't
-today, though the two additions below would be enough. KServe couldn't without
-changing a good deal about KServe.
+A ModelDeployment with no explicit router can target either cluster stack.
+Standard keeps its existing Deployment/LeaderWorkerSet and llm-d routing path.
+Dynamo composes a DGD for every engine workload and generates its runtime
+sidecars and frontend; it does not install a second LWS workload path.
+Native templates need the gRPC interface expected by the sidecar. Disaggregated
+routing is explicit: `Dynamo` or `EndpointPicker`, each with its cluster requirement.
 
 ## Goals
 
-**Give Modelplane users Dynamo capabilities.** Topology-aware gang scheduling
-and faster cold starts now; failover, checkpoint restore, and mid-stream
-migration as they follow. Adopting a serving stack that has them beats building
-each one ourselves.
+**Give Modelplane users Dynamo capabilities.** Deliver DGD-managed native
+engine components, explicit Leader/Worker topology, Grove/KAI scheduling,
+the generated frontend, Coherent updates and existing ModelCache/ModelExpress
+wiring. Component checkpoint, GMS and failover configuration remain outside this
+API, and Snapshot infrastructure is not enabled. Mid-stream request recovery
+is not validated by this integration.
 
-**No ML-facing API change.** A `ModelDeployment` reads the same whichever stack
-it lands on. That gives a fleet one portable API, and turning a cluster over to
-Dynamo costs a developer nothing to learn.
+**Make router requirements explicit.** `router: Dynamo` selects a Dynamo
+frontend and requires a cluster with the operator. Explicit `EndpointPicker` requires Standard. Unified with no router uses the
+selected stack's routing default. Native engine launch and KV-transfer
+settings remain the user's responsibility.
 
-**Keep the engine opaque.** The user writes one container named `engine` with
+**Preserve native engine launches.** The user writes one container named `engine` with
 its `image`, `command`, and `args`, and what they write is what runs. We inject
-no engine flags.
+no engine flags. Backend recognition and native gRPC detection happen only in
+the Dynamo compatibility check before placement and in Dynamo lowering.
 
-**Choose per cluster.** A fleet stands up Dynamo clusters and shifts deployments
-onto them one at a time.
+**Adopt per cluster.** The cluster chooses workload orchestration. A compatible
+Unified deployment with no router may use Dynamo automatically. Explicit router
+requirements constrain that choice, rather than enable an extra workload path.
 
 ## Proposal
 
 [Grove](https://github.com/ai-dynamo/grove) and
 [kai-scheduler](https://github.com/NVIDIA/KAI-Scheduler) gang-schedule multi-node
 engines, and [ModelExpress](https://github.com/ai-dynamo/modelexpress) streams
-weights between them. All three work against a stock engine, so Modelplane can
-adopt them under the model it already has.
+weights between them. The Dynamo operator manages these workloads. Modelplane
+supplies native engine templates with the injected runtime sidecars and generated frontend that
+the Dynamo routing contract requires.
 
 ### The cluster opt-in
 
-A cluster runs one serving stack, set on its `InferenceCluster`: `Standard`
-(today's Modelplane-composed stack) or `Dynamo`, which turns on the à la carte
-components below now and the composed DGD as it lands. Because the choice is
+A cluster installs one serving bundle, set on its `InferenceCluster`: `Standard`
+(the Modelplane-composed stack) or `Dynamo`, which installs the Dynamo operator,
+Grove, KAI Scheduler and ModelExpress. Because the choice is
 per-cluster, a fleet can take on Dynamo incrementally, standing up Dynamo
-clusters and shifting deployments onto them cluster by cluster.
+clusters and using native gRPC-capable templates for Dynamo routing.
 
 ```yaml
 apiVersion: modelplane.ai/v1alpha1
@@ -130,14 +147,12 @@ metadata:
   name: eks-nvl72-us-east
 spec:
   # The serving stack this cluster runs — the layer that plumbs a stock engine
-  # into a routable serving instance. One per cluster:
+  # into a routable serving instance. The stack selects workload orchestration:
   #
   #   Standard — Modelplane composes a Deployment or a LeaderWorkerSet and
   #     fronts it with Gateway API + an endpoint picker.
-  #   Dynamo   — Modelplane uses Dynamo's components: Grove + kai-scheduler for
-  #     multi-node, ModelExpress for weight distribution (and, as it lands, a
-  #     composed DGD). Installs the Dynamo platform (operator + NATS + Grove +
-  #     kai-scheduler).
+  #   Dynamo   — Modelplane composes DGDs with native engine sidecars and the
+  #     generated frontend. The operator owns Grove workloads and runtime wiring.
   stack: Dynamo
   cluster:
     source: EKS
@@ -150,18 +165,22 @@ spec:
 
 ### Grove and kai-scheduler
 
-On a Dynamo cluster, Grove and kai-scheduler are the multi-node backend. A
-`Standalone` engine stays a Deployment; a `Leader`+`Worker` gang becomes a Grove
-`PodCliqueSet` with a leader clique and a worker clique. Each carries its own
-command, and is gang-scheduled all-or-nothing by kai. `compose-model-replica`
-composes the `PodCliqueSet` in place of the LeaderWorkerSet. Grove's per-clique
-pod specs map onto our separate Leader and Worker commands, which a DGD's single
-pod template can't.
+On a Dynamo cluster the operator lowers each DGD component into Grove workloads.
+A multi-node engine declares distinct leader and worker role PodTemplates and
+becomes its own `PodCliqueScalingGroup`; single-node components use `PodClique`.
+The DGD selects `Coherent` rolling updates, coordinating prefill/decode
+availability across the distinct scaling groups.
 
-The gang's coordination env comes across unchanged, so a command reads the same
-on either stack. `MODELPLANE_LEADER_ADDRESS` aliases Grove's deterministic pod
-DNS rather than LWS's, and `MODELPLANE_RANK` aliases the gang-wide pod index
-[grove#755](https://github.com/ai-dynamo/grove/pull/755) adds.
+Modelplane composes the DGD and device claim templates, not the underlying Grove
+objects. It sets `nvidia.com/kai-scheduler-queue: modelplane` on the DGD so the
+operator assigns generated cliques to Modelplane's queue.
+
+`MODELPLANE_LEADER_ADDRESS` and `MODELPLANE_RANK` alias the operator's
+`DYNAMO_LEADER_ADDRESS` and `DYNAMO_RANK`. The pinned operator preserves the
+authored environment order and places its topology values before Modelplane's
+aliases. Commands, arguments and later environment entries can reference the
+aliases. References within the authored environment still follow Kubernetes'
+earlier-entry expansion rule.
 
 ### ModelExpress
 
@@ -180,7 +199,9 @@ Letting ModelExpress own the cache instead — one shared PVC it hydrates throug
 its own registry — would make a ModelCache mean something different depending on
 which cluster it lands on, and put its weights out of reach of any engine not
 using ModelExpress's loader. Keeping the PVC ours costs us the deduplicated pull
-and buys a cache, and a deployment, that are portable across both stacks.
+and keeps the cache and loader contract portable across both stacks. A native
+engine template must also satisfy the target stack's serving interface; Dynamo
+requires its native gRPC listener.
 
 An engine opts in through its command: install the client, load with
 `--load-format modelexpress`. Modelplane injects no `--load-format` of its own.
@@ -220,12 +241,19 @@ spec:
               - name: engine
                 # The user writes the ModelExpress opt-in; Modelplane injects nothing into
                 # command/args. It runs the server and supplies the MX_* env to reach it.
-                image: vllm/vllm-openai:v0.23.0
+                image: vllm/vllm-openai:v0.32.0
                 command: ["/bin/sh", "-c"]
                 args:
                 - >-
                   pip install --no-deps modelexpress &&
                   exec vllm serve Qwen/Qwen3-8B --load-format modelexpress
+                  --grpc-port=30001
+                env:
+                - name: VLLM_USE_RUST_FRONTEND
+                  value: "1"
+                ports:
+                - name: grpc
+                  containerPort: 30001
 ```
 
 Behind the `modelCacheRef`, Modelplane provisions the RWX PVC and hydrates it as
@@ -262,37 +290,64 @@ spec:
     count: 16
 ```
 
-## Future improvements
+## The composed DGD contract
 
-### A composed DGD
+The pinned operator accepts separate role PodTemplates and selects native engine
+sidecar mode from `initContainers[name=runtime]` with `restartPolicy: Always` in
+the serving member. Modelplane injects it only into serving members.
+Compute-only Workers never receive one, even when they share gRPC flags with
+the Leader. The operator preserves
+native engine image entrypoints, commands, arguments and probes and skips engine
+backend launch hooks. Modelplane renames `engine` to DGD's `main` and adds its
+placement, device claims, topology aliases and cache mounts. Other containers
+and init containers pass through.
 
-Nothing about the cluster opt-in changes: the same `stack: Dynamo` graduates from
-composing components to composing a `DynamoGraphDeployment`, and an ML developer
-writes the `Standalone`/`Leader`/`Worker` engines they'd write anywhere else.
+The API has no `serving.dynamo` configuration. Modelplane generates one frontend
+replica with `DYN_ROUTER_MODE=kv` and the runtime sidecars, paired with the operator
+snapshot. Native engine launches must enable the matching KV events for complete
+cache-aware routing data. Modelplane does not inject those engine-specific flags. It also
+supplies the runtime version needed for dated image tags. An operator/runtime
+upgrade is a Modelplane stack change, rather than a per-deployment image edit.
 
-A DGD can't preserve the opaque engine today, for three reasons. A multi-node
-component has one `podTemplate` that the operator expands into a leader and a
-worker, so there's nowhere to put a distinct worker command. The operator then
-appends its own launch flags to whatever the user wrote: `backend_vllm.go`
-injects `--nnodes`, `--node-rank`, `--master-addr` and `--headless`, SGLang gets
-`--dist-init-addr`, and TRT-LLM is wrapped in `mpirun`. And the engine runs as
-`python3 -m dynamo.<backend>` in a Dynamo runtime image rather than as `vllm
-serve`.
+The native launcher takes precedence over image-name recognition. Ambiguous or
+unsupported backends fail before composition. Currently vLLM and SGLang are
+supported. The adapter parses supported native interfaces rather than modeling
+arbitrary engine behavior. This is a bounded exception to the unopinionated
+deployment design: a new engine or an opaque wrapper needs an adapter change on
+Dynamo. Standard continues to pass arbitrary engine images and launches through.
+Custom images can use a recognized native launcher. No engine flags are injected.
+The engine must enable native gRPC and declare a corresponding port. Modelplane
+does not turn an HTTP endpoint into gRPC or rewrite engine arguments.
 
-Dynamo is working on all three.
-[#10835](https://github.com/ai-dynamo/dynamo/issues/10835) moves the runtime
-wrapper's logic into a sidecar, so a stock engine image serves:
+Known Hugging Face credential variables and every Secret-backed engine env entry
+are copied to generated model consumers, with referenced env dependencies in
+authored order. Forwarded `DYN_SYSTEM_PORT` and authored `HF_HUB_CACHE` with a
+ModelCache are rejected because those values are managed. Conflicting settings across serving members are rejected. The
+runtime shares engine mounts, including Secret files. The frontend is a separate
+pod and does not inherit arbitrary engine volumes or file credentials. Model
+metadata must be available through the supported Hugging Face/local-model paths
+and configured ModelCache; copying credentials does not add a new hub protocol.
 
-> Operator preference. We see signals that users prefer each engine's native
-> `xxx serve` experience over a Dynamo-specific `dynamo.xxx` entrypoint, largely
-> because CLI behavior and options diverge.
+For an omitted router, CEL retains the Standard HTTP-port rules unless every
+serving member advertises native gRPC through a named `grpc` port or a gRPC
+readiness probe. That metadata defers stack-specific port checks to placement.
+Explicit Dynamo also defers HTTP checks, while reserving `main`, `runtime`,
+`frontend` and rejecting the DRA-incompatible power annotation at admission.
 
-For the other two we need a worker's pod spec to be able to differ from its
-leader's, and a way to tell the operator not to generate launch flags, leaving
-the commands the user wrote. Dynamo is working on both in
-[#12696](https://github.com/ai-dynamo/dynamo/issues/12696), whose motivation
-names our case: integrations "that provide different Leader and Worker commands,
-environment, DRA references, or placement."
+Future checkpoint, GMS or failover support needs component configuration and,
+where required, cluster infrastructure. These capabilities need additional
+Modelplane API support and releases. Per-engine Dynamo options could expose
+them. A general component override would need to protect Modelplane-owned
+topology, replicas and DRA claims. The current API has no such override.
+
+Backend and graph-topology edits replace the graph, releasing old GPUs rather
+than requiring spare capacity before deletion. ModelDeployment applies template
+changes to all ModelReplicas in one reconcile, so replacement may interrupt every
+replica at once, including replicas on different clusters. Additional replicas
+do not protect against that deployment-wide outage. `ReplacingGraph` reports the
+transition. Coherent rollout applies to mutable changes within one graph. Neither
+it nor `ReplacingGraph` staggers graph replacements across ModelReplicas.
+GPU power-limit annotations conflict with Modelplane's DRA binding and are rejected.
 
 ## Alternatives considered
 
@@ -342,14 +397,7 @@ engines:
           - --pipeline-parallel-size=2
 ```
 
-This maps cleanly onto the DGD as it exists today because it accepts the DGD's
-single-template, roles-inferred model and its runtime image. Modelplane would
-compose a single DGD (a synthesized frontend plus one component per engine) and
-point the replica's route at Dynamo's frontend.
-
-I'm not proposing it, because it gives up both goals at once. `Delegated` is a
-new role and a Dynamo-specific block, so a `ModelDeployment` reads differently
-depending on which cluster it lands on. And the engine must be a
-`dynamo.<backend>` runtime image rather than the stock `vllm serve` the user
-writes everywhere else. The end state above reaches the same DGD backend without
-giving up either.
+That alternative accepted the old DGD's single-template launch generation and
+in-process runtime. It is not the chosen contract: native sidecars and explicit
+role PodTemplates preserve user-authored engine launches without a new member
+role. Routing still has an explicit stack choice through `router: Dynamo`.

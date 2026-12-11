@@ -1,0 +1,25 @@
+{
+  "name": "VLLMShellRay",
+  "reason": "Native launch flags describe the engine rather than setup commands, and generated runtime arguments preserve phase and model metadata.",
+  "container": {
+    "name": "engine",
+    "image": "example/custom:1",
+    "command": [
+      "bash",
+      "-lc",
+      "ray start --head --port 6379 && exec vllm serve Qwen/Qwen3-0.6B --grpc-port=30001 --port=9090"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "vllm",
+      "grpc_port": 30001
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001"
+    ],
+    "system_port": 9091
+  }
+}

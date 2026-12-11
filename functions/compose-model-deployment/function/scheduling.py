@@ -45,8 +45,9 @@ be assigned a single pool with room for its pods, all on that one cluster.
 Scheduling runs in two phases:
 
 1. Retain. For each existing replica, keep its (cluster, index) if the cluster
-   still exists and every member's pinned pool still satisfies the (possibly
-   edited) nodeSelectors. Retention is otherwise unconditional: a healthy
+   still exists, its stack can lower the edited template, and every member's
+   pinned pool still satisfies the (possibly edited) nodeSelectors. Retention
+   is otherwise unconditional: a healthy
    replica is never moved or dropped to improve the global picture. A degraded
    cluster (not Ready, or no gateway address) is still retained - transient
    outages surface via the deployment's conditions, not re-placement. This is
@@ -90,7 +91,7 @@ from models.ai.modelplane.modeldeployment import v1alpha1 as mdv1alpha1
 from models.ai.modelplane.modelreplica import v1alpha1 as mrv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
-from function import cel
+from function import cel, native_interface
 
 
 def _name(meta: metav1.ObjectMeta | None) -> str:
@@ -222,7 +223,7 @@ class Candidate:
     placement_labels: dict[str, str] = field(default_factory=dict)
     # Per-engine placement: the pool each member of the replica's engines was
     # assigned and that member's resolved device requests. One entry per engine
-    # in deployment order. Always populated for a scheduled replica.
+    # in deployment order. Empty when preserving an accepted spec after an invalid edit.
     engines: list[EnginePlacement] = field(default_factory=list)
 
 
@@ -1106,6 +1107,47 @@ def _scale_down(retained: list[Candidate], desired: int) -> list[Candidate]:
     return survivors
 
 
+def retain_accepted(
+    deployment: mdv1alpha1.ModelDeployment,
+    clusters: list[icv1alpha1.InferenceCluster],
+    replicas: list[mrv1alpha1.ModelReplica],
+) -> list[Candidate]:
+    """Keep accepted specs after an invalid edit, honoring cluster removal and drains.
+
+    The caller supplies its observed children and composes their old specs,
+    rather than applying the invalid template to these placements.
+    """
+    clusters_by_name = {_name(c.metadata): c for c in clusters}
+    retained: dict[tuple[str, int], Candidate] = {}
+    for replica in sorted(replicas, key=lambda r: _name(r.metadata)):
+        if not _is_ours(replica, deployment):
+            continue
+        cluster = clusters_by_name.get(replica.spec.clusterName)
+        if cluster is None or _evicts_existing(cluster, deployment.spec.template.spec.tolerations or []):
+            continue
+        if not native_interface.compatible(
+            replica.spec.model_dump(exclude_none=True), cluster.spec.stack or "Standard"
+        ):
+            continue
+        if any(
+            _pool_by_name(cluster, member.nodePoolName or "") is None
+            for engine in replica.spec.engines
+            for member in engine.members
+        ):
+            continue
+        identity = (replica.spec.clusterName, _replica_index(replica))
+        retained.setdefault(
+            identity,
+            Candidate(
+                name=identity[0],
+                index=identity[1],
+                gateway_hostname=_gateway_hostname(cluster),
+                placement_labels=_placement_labels(cluster),
+            ),
+        )
+    return _scale_down(list(retained.values()), int(deployment.spec.replicas))
+
+
 def schedule(
     deployment: mdv1alpha1.ModelDeployment,
     clusters: list[icv1alpha1.InferenceCluster],
@@ -1120,8 +1162,9 @@ def schedule(
     when capacity forces it). Returns up to deployment.spec.replicas candidates,
     fewer if not enough capacity exists.
 
-    Existing replicas are always retained. fill gates only the placement of NEW
-    replicas: with fill=False the schedule is retain-only, holding steady at the
+    Existing replicas are retained while their cluster capabilities and pinned
+    pools still match the deployment. fill gates only the placement of NEW replicas:
+    with fill=False the schedule is retain-only, holding steady at the
     current placement and adding nothing. A caller passes fill=False when it
     can't yet trust the candidate set - for instance when an input that narrows
     the candidate clusters is unresolved, so placing new replicas now risks
@@ -1130,6 +1173,10 @@ def schedule(
     absence can't evict a pinned replica.
     """
     desired = int(deployment.spec.replicas)
+    template = deployment.spec.template.spec.model_dump(exclude_none=True)
+
+    # Filter before both retain and fill so incompatible old pins cannot trap a replica.
+    clusters = [c for c in clusters if native_interface.compatible(template, c.spec.stack or "Standard")]
     clusters_by_name = {_name(c.metadata): c for c in clusters}
 
     # Sort observed replicas by name (unique per object) so the schedule is a

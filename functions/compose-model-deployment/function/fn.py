@@ -33,7 +33,7 @@ from models.ai.modelplane.modelendpoint import v1alpha1 as mev1alpha1
 from models.ai.modelplane.modelreplica import v1alpha1 as mrv1alpha1
 from models.io.k8s.apimachinery.pkg.apis.meta import v1 as metav1
 
-from function import cel, name, scheduling
+from function import cel, name, native_interface, scheduling
 
 # Condition types and reasons for the ModelDeployment XR.
 CONDITION_TYPE_REPLICAS_SCHEDULED = "ReplicasScheduled"
@@ -51,6 +51,7 @@ CONDITION_REASON_CACHE_NOT_FOUND = "ModelCacheNotFound"
 CONDITION_REASON_INSUFFICIENT_CAPACITY = "InsufficientCapacity"
 CONDITION_REASON_NO_CACHE_STORAGE = "NoCacheStorage"
 CONDITION_REASON_INVALID_NODE_SELECTOR = "InvalidNodeSelector"
+CONDITION_REASON_INVALID_TEMPLATE = "InvalidTemplate"
 CONDITION_REASON_REPLICAS_CREATED = "ReplicasCreated"
 CONDITION_REASON_SCHEDULING = "Scheduling"
 CONDITION_REASON_NO_REPLICAS_SCHEDULED = "NoReplicasScheduled"
@@ -214,6 +215,8 @@ class Composer:
         # replicas but don't spread new ones onto clusters that might be outside
         # the (then-unknown) cache footprint. Set by resolve_inputs.
         self.fill = True
+        self.template_error: str | None = None
+        self.accepted_specs: dict[str, mrv1alpha1.SpecModel1] = {}
 
     def compose(self) -> None:
         # 0 desired parks the deployment: compose no replicas or endpoints so
@@ -406,8 +409,48 @@ class Composer:
         # constraint beyond the deployment's own selector.
         return resolution, {}
 
+    def retain_accepted(self) -> list[scheduling.Candidate]:
+        """Hold valid children only when no selected stack accepts the new template."""
+        template = self.xr.spec.template.spec.model_dump(exclude_none=True)
+        stacks = {c.spec.stack or "Standard" for c in self.clusters}
+        if any(native_interface.compatible(template, stack) for stack in stacks):
+            return []
+
+        # A missing requested stack is a placement failure, not an invalid edit.
+        router = (template.get("serving") or {}).get("router")
+        requested = {"Dynamo": {"Dynamo"}, "EndpointPicker": {"Standard"}}.get(router, stacks)
+        errors = [
+            f"{stack}: {error}"
+            for stack in sorted(stacks & requested)
+            if (error := native_interface.validation_error(template, stack))
+        ]
+        if not errors:
+            return []
+
+        replicas = {}
+        for key, observed in self.req.observed.resources.items():
+            raw = resource.struct_to_dict(observed.resource)
+            if raw.get("kind") != "ModelReplica":
+                continue
+            replica = mrv1alpha1.ModelReplica.model_validate(raw)
+            candidate = scheduling.Candidate(name=replica.spec.clusterName, index=scheduling._replica_index(replica))
+            if (
+                key == name.replica_key(candidate)
+                and _namespace(replica.metadata) == _namespace(self.xr.metadata)
+                and _name(replica.metadata) == name.replica(_name(self.xr.metadata), candidate)
+            ):
+                replicas[key] = replica
+        retained = scheduling.retain_accepted(self.xr, self.clusters, list(replicas.values()))
+        if retained:
+            self.template_error = "Invalid template; keeping accepted replicas. " + "; ".join(errors)
+            self.accepted_specs = {name.replica_key(c): replicas[name.replica_key(c)].spec for c in retained}
+            response.warning(self.rsp, self.template_error)
+        return retained
+
     def schedule(self) -> list[scheduling.Candidate]:
         """Match the deployment's engines against available clusters."""
+        if retained := self.retain_accepted():
+            return retained
         matched = scheduling.schedule(self.xr, self.clusters, self.all_replicas, fill=self.fill)
 
         # Transition: emit which clusters were matched (first time only). A
@@ -468,11 +511,15 @@ class Composer:
                     namespace=_namespace(self.xr.metadata),
                     labels=self._child_labels(cluster_info),
                 ),
-                spec=mrv1alpha1.SpecModel1(
+                spec=self.accepted_specs.get(replica_key)
+                or mrv1alpha1.SpecModel1(
                     clusterName=cluster_info.name,
                     engines=[self._replica_engine(engines_by_name[ep.name], ep) for ep in cluster_info.engines],
                 ),
             )
+            if replica_key in self.accepted_specs:
+                resource.update(self.rsp.desired.resources[replica_key], replica)
+                continue
             if self.xr.spec.template.spec.modelCacheRef:
                 replica.spec.modelCacheRef = mrv1alpha1.ModelCacheRef(
                     name=self.xr.spec.template.spec.modelCacheRef.name
@@ -683,7 +730,11 @@ class Composer:
         scheduled = created >= desired
 
         cache_ref = self.xr.spec.template.spec.modelCacheRef
-        if not matched and cache_ref and not self.clusters:
+        if self.template_error:
+            scheduled = False
+            reason = CONDITION_REASON_INVALID_TEMPLATE
+            msg = self.template_error
+        elif not matched and cache_ref and not self.clusters:
             # Some cluster matched, or resolve_inputs would have stopped, so only
             # the cache storage filter can have emptied the candidates.
             reason = CONDITION_REASON_NO_CACHE_STORAGE
@@ -760,7 +811,12 @@ class Composer:
         )
 
         unrouted = any(self._replica_condition(c, _REPLICA_SERVING) and not self._routed(c) for c in matched)
-        if not matched:
+        msg = f"{replicas_ready} of {desired} replicas ready"
+        if self.template_error:
+            all_ready = False
+            reason = CONDITION_REASON_INVALID_TEMPLATE
+            msg = self.template_error
+        elif not matched:
             reason = CONDITION_REASON_NO_REPLICAS_SCHEDULED
         elif all_ready:
             reason = CONDITION_REASON_ALL_REPLICAS_READY
@@ -780,7 +836,7 @@ class Composer:
                 typ=CONDITION_TYPE_REPLICAS_READY,
                 status="True" if all_ready else "False",
                 reason=reason,
-                message=f"{replicas_ready} of {desired} replicas ready",
+                message=msg,
             ),
         )
         return all_ready

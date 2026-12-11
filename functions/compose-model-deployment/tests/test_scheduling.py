@@ -27,6 +27,8 @@ counted in whole nodes.
 
 import dataclasses
 import datetime
+import json
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -6998,6 +7000,20 @@ def test_schedule(case: Case) -> None:
     """schedule() retains existing replicas and places new ones on clusters that can host them."""
     got = scheduling.schedule(case.deployment, case.clusters, case.all_replicas, fill=case.fill)
     assert got == case.want, case.reason
+
+
+@pytest.mark.parametrize(
+    "path", sorted((Path(__file__).parent / "testdata" / "stacks").glob("*.json")), ids=lambda p: p.stem
+)
+def test_stack_scheduling(path: Path) -> None:
+    """Only a Dynamo router requires Dynamo capabilities for new and retained placements."""
+    case = json.loads(path.read_text())
+    got = scheduling.schedule(
+        mdv1alpha1.ModelDeployment(**case["deployment"]),
+        [icv1alpha1.InferenceCluster(**c) for c in case["clusters"]],
+        [mrv1alpha1.ModelReplica(**r) for r in case["all_replicas"]],
+    )
+    assert [dataclasses.asdict(candidate) for candidate in got] == case["want"], case["reason"]
 
 
 # SCHEDULE_CASES' want is a list of Candidates, so the one call that raises is

@@ -1,0 +1,220 @@
+{
+  "name": "EndpointPickerOnDynamo",
+  "reason": "Prefill/decode with a user-authored endpoint picker can run unchanged on a Dynamo-enabled cluster.",
+  "request": {
+    "observed": {
+      "composite": {
+        "resource": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "ModelReplica",
+          "metadata": {
+            "labels": {
+              "modelplane.ai/replica-index": "0",
+              "modelplane.ai/deployment": "my-deployment",
+              "modelplane.ai/cluster": "cluster-a"
+            },
+            "name": "test-replica",
+            "namespace": "ml-team"
+          },
+          "spec": {
+            "engines": [
+              {
+                "phase": "Prefill",
+                "copies": 1.0,
+                "name": "prefill",
+                "members": [
+                  {
+                    "template": {
+                      "spec": {
+                        "containers": [
+                          {
+                            "image": "vllm/vllm-openai:latest",
+                            "args": [
+                              "--model=Qwen/Qwen3-0.6B"
+                            ],
+                            "name": "engine"
+                          }
+                        ]
+                      }
+                    },
+                    "role": "Standalone",
+                    "nodePoolName": "frontier",
+                    "deviceRequests": [
+                      {
+                        "selectors": [
+                          {
+                            "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                          }
+                        ],
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1.0,
+                        "name": "gpu"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "phase": "Decode",
+                "copies": 1.0,
+                "name": "decode",
+                "members": [
+                  {
+                    "template": {
+                      "spec": {
+                        "initContainers": [
+                          {
+                            "image": "proxy",
+                            "restartPolicy": "Always",
+                            "name": "proxy"
+                          }
+                        ],
+                        "containers": [
+                          {
+                            "image": "vllm/vllm-openai:latest",
+                            "args": [
+                              "--model=Qwen/Qwen3-0.6B"
+                            ],
+                            "name": "engine"
+                          }
+                        ]
+                      }
+                    },
+                    "role": "Standalone",
+                    "nodePoolName": "frontier",
+                    "deviceRequests": [
+                      {
+                        "selectors": [
+                          {
+                            "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                          }
+                        ],
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1.0,
+                        "name": "gpu"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "clusterName": "cluster-a",
+            "serving": {
+              "port": 8000.0,
+              "router": "EndpointPicker",
+              "endpointPicker": {
+                "config": {
+                  "apiVersion": "llm-d.ai/v1alpha1",
+                  "kind": "EndpointPickerConfig"
+                },
+                "template": {
+                  "spec": {
+                    "containers": [
+                      {
+                        "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+                        "args": [
+                          "--pool-name=$(MODELPLANE_POOL_NAME)",
+                          "--pool-namespace=$(MODELPLANE_POOL_NAMESPACE)",
+                          "--pool-group=inference.networking.k8s.io",
+                          "--config-file=$(MODELPLANE_PICKER_CONFIG)",
+                          "--grpc-port=$(MODELPLANE_GRPC_PORT)",
+                          "--grpc-health-port=$(MODELPLANE_GRPC_HEALTH_PORT)",
+                          "--metrics-port=$(MODELPLANE_METRICS_PORT)",
+                          "--metrics-endpoint-auth=false"
+                        ],
+                        "name": "epp"
+                      }
+                    ]
+                  }
+                }
+              },
+              "mode": "PrefillDecode"
+            }
+          }
+        }
+      }
+    },
+    "requiredResources": {
+      "cluster": {
+        "items": [
+          {
+            "resource": {
+              "apiVersion": "modelplane.ai/v1alpha1",
+              "kind": "InferenceCluster",
+              "metadata": {
+                "name": "cluster-a"
+              },
+              "spec": {
+                "cluster": {
+                  "source": "Existing",
+                  "existing": {
+                    "secretRef": {
+                      "name": "k"
+                    }
+                  }
+                },
+                "stack": "Dynamo"
+              },
+              "status": {
+                "providerConfigRef": {
+                  "name": "cluster-a-pc"
+                },
+                "gateway": {
+                  "address": "10.0.0.1"
+                },
+                "schedulablePools": [
+                  {
+                    "name": "frontier",
+                    "nodes": 1.0
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "want": {
+    "meta": {
+      "ttl": "60s"
+    },
+    "desired": {
+      "resources": {}
+    },
+    "results": [
+      {
+        "severity": "SEVERITY_FATAL",
+        "message": "serving.router: EndpointPicker requires a Standard cluster"
+      }
+    ],
+    "context": {},
+    "requirements": {
+      "resources": {
+        "cluster": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "InferenceCluster",
+          "matchName": "cluster-a"
+        }
+      }
+    },
+    "conditions": [
+      {
+        "type": "ModelAccepted",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "Deploying"
+      },
+      {
+        "type": "ModelServing",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel"
+      },
+      {
+        "type": "ModelReady",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel",
+        "message": "0 of 2 engine copies ready"
+      }
+    ]
+  }
+}
