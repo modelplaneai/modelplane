@@ -18,7 +18,9 @@
   "want": {
     "interface": {
       "backend": "vllm",
-      "grpc_port": 30001
+      "grpc_port": 30001,
+      "model_path": null,
+      "context_length": null
     },
     "runtime_args": [
       "--grpc-endpoint",

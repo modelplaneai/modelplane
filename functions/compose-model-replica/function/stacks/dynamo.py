@@ -58,7 +58,7 @@ def backend_framework(engine: v1alpha1.Engine) -> str:
         detected = native_interface.backend(base.engine_container(member).model_dump(exclude_none=True))
         if detected is None:
             raise ValueError(
-                f"Cannot identify one native vLLM or SGLang backend for engine {engine.name}; "
+                f"Cannot identify one native vLLM, SGLang or TensorRT-LLM backend for engine {engine.name}; "
                 "use a recognizable native server command or engine image"
             )
         backends.add(detected)
@@ -91,10 +91,11 @@ def _frontend_env(replica: v1alpha1.ModelReplica) -> list[dict]:
 
 
 def _runtime(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, member: v1alpha1.Member) -> dict | None:
-    # Worker members are compute-only; shared native flags do not imply a serving listener there.
-    if member.role == base.ROLE_WORKER:
-        return None
     authored = base.engine_container(member)
+
+    # Only TRT Workers declaring OpenEngine need a telemetry relay; TP followers remain compute-only.
+    if not native_interface.needs_runtime(member.model_dump(exclude_none=True)):
+        return None
     interface = native_interface.inspect(authored.model_dump(exclude_none=True))
     port = interface.grpc_port
     if port is None:
@@ -199,7 +200,7 @@ def _pod_template(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, membe
     if security := base.modelexpress_security_context(replica, "Dynamo"):
         container["securityContext"] = security
     runtime = _runtime(replica, engine, member)
-    serving = member.role != base.ROLE_WORKER
+    serving = member.role != base.ROLE_WORKER or runtime is not None
     if serving and not authored.readinessProbe:
         port = _grpc_port(member)
         if backend_framework(engine) == "sglang":
@@ -216,6 +217,22 @@ def _pod_template(replica: v1alpha1.ModelReplica, engine: v1alpha1.Engine, membe
                 },
                 "timeoutSeconds": 5,
                 "periodSeconds": 5,
+            }
+        elif backend_framework(engine) == "trtllm":
+            # OpenEngine uses Control.Health with READY=2 rather than the standard gRPC health service.
+            container["readinessProbe"] = {
+                "exec": {
+                    "command": [
+                        "python3",
+                        "-c",
+                        "import grpc; from google.protobuf.wrappers_pb2 import Int32Value; "
+                        f"r=grpc.insecure_channel('127.0.0.1:{port}').unary_unary("
+                        "'/openengine.v1.Control/Health')(b'', timeout=3); "
+                        "raise SystemExit(Int32Value.FromString(r).value != 2)",
+                    ]
+                },
+                "periodSeconds": 10,
+                "timeoutSeconds": 10,
             }
         else:
             container["readinessProbe"] = {"grpc": {"port": port}}

@@ -1,0 +1,74 @@
+{
+  "name": "TRTConflictingPort",
+  "reason": "Unsupported or ambiguous native OpenEngine settings fail before placement and graph creation.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+                      "command": [
+                        "trtllm-serve"
+                      ],
+                      "args": [
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc",
+                        "--grpc-protocol",
+                        "openengine",
+                        "--port",
+                        "30001",
+                        "--max_seq_len=4096"
+                      ],
+                      "ports": [
+                        {
+                          "name": "grpc",
+                          "containerPort": 30002
+                        }
+                      ]
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "The named grpc port and native --port must agree"
+}

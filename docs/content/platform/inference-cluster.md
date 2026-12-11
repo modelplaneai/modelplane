@@ -197,8 +197,7 @@ scaling down still removes replicas. With no valid children to keep, the
 usual placement failure is reported. A valid template can move to another
 compatible stack.
 
-
-Supply native vLLM or SGLang engine images, commands and arguments. Modelplane
+Supply native vLLM, SGLang or TensorRT-LLM engine images, commands and arguments. Modelplane
 recognizes the backend from a native launcher, falling back to an identifiable
 engine image name. All engines in one graph must use the same backend. An
 unrecognized or mixed backend is ineligible for Dynamo before placement and
@@ -209,10 +208,28 @@ Serving members must enable their native gRPC listener. Declare its `grpc`
 container port or a concrete `--grpc-port`; a declared gRPC readiness port is
 also accepted. Conflicting declarations fail composition. Modelplane preserves
 engine flags and authored probes. It injects a matching native init sidecar
-named `runtime` with `restartPolicy: Always`. Compute-only Workers never receive
-a runtime, even when they share native gRPC flags with the Leader. Names `main` and `runtime` are reserved across
+named `runtime` with `restartPolicy: Always`. vLLM/SGLang Workers receive no
+runtime, even when they share native gRPC flags with the Leader. TensorRT-LLM
+data-parallel Workers declaring a gRPC listener receive a telemetry sidecar.
+Tensor-parallel Workers running only `sshd` have no listener and receive none.
+OpenEngine identifies a telemetry follower without registering another
+inference worker.
+Names `main` and `runtime` are reserved across
 regular and init containers; engine name `frontend` is reserved for the router.
 Application sidecars and other init containers pass through.
+
+TensorRT-LLM must enable `--grpc --grpc-protocol openengine`; its native `--port`
+selects the gRPC listener. Modelplane recognizes `trtllm-serve`,
+`python -m tensorrt_llm.commands.serve` and TensorRT-LLM image names. It copies
+the positional model source into the sidecar's `--model-path`, and a supplied
+`--max_seq_len` into `--context-length`. Without an authored readiness probe,
+it generates an OpenEngine `Control.Health` check.
+
+Set the native TensorRT-LLM flag
+`--served_model_name=$(MODELPLANE_SERVED_MODEL_NAME)` to use the deployment's
+served name, just as native vLLM and SGLang launches do. The sidecar registers
+the name OpenEngine reports through `GetModelInfo`. Modelplane's existing
+ModelEndpoint rewrite targets that served name on both stacks.
 
 Modelplane generates one frontend replica with KV routing and its HTTP Service
 on port 8000. Enable matching KV events in the native engine for complete cache

@@ -1,0 +1,43 @@
+{
+  "name": "TRTShellRay",
+  "reason": "Native launch flags describe the engine rather than setup commands, and generated runtime arguments preserve phase and model metadata.",
+  "container": {
+    "name": "engine",
+    "image": "example/custom:1",
+    "command": [
+      "bash",
+      "-lc",
+      "ray start --head --port 6379 && exec trtllm-serve \"$MODEL\" --grpc --grpc-protocol=openengine --port=30001 --max_seq_len=${CONTEXT}"
+    ],
+    "env": [
+      {
+        "name": "MODEL",
+        "value": "/models/qwen"
+      },
+      {
+        "name": "CONTEXT",
+        "value": "8192"
+      }
+    ]
+  },
+  "phase": "Prefill",
+  "want": {
+    "interface": {
+      "backend": "trtllm",
+      "grpc_port": 30001,
+      "model_path": "$(MODEL)",
+      "context_length": "$(CONTEXT)"
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:30001",
+      "--model-path",
+      "$(MODEL)",
+      "--context-length",
+      "$(CONTEXT)",
+      "--disaggregation-mode",
+      "prefill"
+    ],
+    "system_port": 9090
+  }
+}

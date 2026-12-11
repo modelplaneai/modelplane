@@ -66,5 +66,5 @@
       }
     }
   },
-  "want": "Cannot identify one native vLLM or SGLang backend for engine main; use a recognizable native server command or engine image"
+  "want": "Cannot identify one native vLLM, SGLang or TensorRT-LLM backend for engine main; use a recognizable native server command or engine image"
 }

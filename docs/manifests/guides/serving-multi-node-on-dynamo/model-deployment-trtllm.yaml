@@ -1,0 +1,45 @@
+# Native TensorRT-LLM OpenEngine, with generated Dynamo runtime and frontend.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: qwen-trtllm
+  namespace: ml-team
+spec:
+  replicas: 1
+  template:
+    spec:
+      serving:
+        mode: Unified
+        router: Dynamo
+      engines:
+      - name: main
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 1
+              selectors:
+              - cel: 'device.driver == "gpu.nvidia.com"'
+          template:
+            spec:
+              containers:
+              - name: engine
+                image: nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007@sha256:fd6ded81b7a06f035b576fc8df58c450b4337190325c38ccf761cacb89fe8131
+                command: [python3, -m, tensorrt_llm.commands.serve]
+                args:
+                - Qwen/Qwen3-0.6B
+                - --grpc
+                - --grpc-protocol
+                - openengine
+                - --host
+                - 127.0.0.1
+                - --port
+                - "30001"
+                - --served_model_name
+                - $(MODELPLANE_SERVED_MODEL_NAME)
+                - --max_seq_len
+                - "4096"
+                env:
+                - name: TLLM_WORKER_USE_SINGLE_PROCESS
+                  value: "1"

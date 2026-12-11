@@ -1,0 +1,32 @@
+{
+  "name": "TRTImageEntrypoint",
+  "reason": "Native launch flags describe the engine rather than setup commands, and generated runtime arguments preserve phase and model metadata.",
+  "container": {
+    "name": "engine",
+    "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+    "args": [
+      "/models/qwen",
+      "--grpc",
+      "--grpc-protocol",
+      "openengine",
+      "--port",
+      "9090"
+    ]
+  },
+  "phase": null,
+  "want": {
+    "interface": {
+      "backend": "trtllm",
+      "grpc_port": 9090,
+      "model_path": "/models/qwen",
+      "context_length": null
+    },
+    "runtime_args": [
+      "--grpc-endpoint",
+      "127.0.0.1:9090",
+      "--model-path",
+      "/models/qwen"
+    ],
+    "system_port": 9091
+  }
+}

@@ -517,7 +517,7 @@ spec:
                   (the default) uses Deployments and LeaderWorkerSet with the
                   llm-d endpoint picker. Dynamo uses DynamoGraphDeployments,
                   Grove, KAI Scheduler and ModelExpress; Modelplane injects
-                  runtime sidecars and a frontend for native vLLM or SGLang
+                  runtime sidecars and a frontend for native vLLM, SGLang or TensorRT-LLM
                   engines with a gRPC listener. Explicit router Dynamo requires
                   this stack; EndpointPicker requires Standard. With no router,
                   Unified uses the selected stack's default routing. Cache-backed

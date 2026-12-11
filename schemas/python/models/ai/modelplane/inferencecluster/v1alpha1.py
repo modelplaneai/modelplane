@@ -365,7 +365,7 @@ class Spec(BaseModel):
     """
     stack: Literal['Standard', 'Dynamo'] | None = 'Standard'
     """
-    Which serving stack orchestrates engine workloads. Standard (the default) uses Deployments and LeaderWorkerSet with the llm-d endpoint picker. Dynamo uses DynamoGraphDeployments, Grove, KAI Scheduler and ModelExpress; Modelplane injects runtime sidecars and a frontend for native vLLM or SGLang engines with a gRPC listener. Explicit router Dynamo requires this stack; EndpointPicker requires Standard. With no router, Unified uses the selected stack's default routing. Cache-backed engines on Dynamo also use ModelExpress for weight distribution.
+    Which serving stack orchestrates engine workloads. Standard (the default) uses Deployments and LeaderWorkerSet with the llm-d endpoint picker. Dynamo uses DynamoGraphDeployments, Grove, KAI Scheduler and ModelExpress; Modelplane injects runtime sidecars and a frontend for native vLLM, SGLang or TensorRT-LLM engines with a gRPC listener. Explicit router Dynamo requires this stack; EndpointPicker requires Standard. With no router, Unified uses the selected stack's default routing. Cache-backed engines on Dynamo also use ModelExpress for weight distribution.
     """
     taints: list[Taint] | None = None
     """

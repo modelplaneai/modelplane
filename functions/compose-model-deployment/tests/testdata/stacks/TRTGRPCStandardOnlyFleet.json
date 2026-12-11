@@ -1,0 +1,124 @@
+{
+  "name": "TRTGRPCStandardOnlyFleet",
+  "reason": "A Standard-only fleet cannot place a TRT gRPC-only serving template.",
+  "deployment": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelDeployment",
+    "metadata": {
+      "name": "my-model",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "replicas": 1,
+      "template": {
+        "spec": {
+          "engines": [
+            {
+              "copies": 1,
+              "members": [
+                {
+                  "nodeSelector": {
+                    "devices": [
+                      {
+                        "count": 1,
+                        "name": "gpu",
+                        "selectors": [
+                          {
+                            "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"141Gi\")) >= 0"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "role": "Standalone",
+                  "template": {
+                    "spec": {
+                      "containers": [
+                        {
+                          "image": "nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007",
+                          "name": "engine",
+                          "command": [
+                            "trtllm-serve"
+                          ],
+                          "args": [
+                            "Qwen/Qwen3-0.6B",
+                            "--grpc",
+                            "--grpc-protocol",
+                            "openengine",
+                            "--port",
+                            "30001"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "name": "main"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "clusters": [
+    {
+      "apiVersion": "modelplane.ai/v1alpha1",
+      "kind": "InferenceCluster",
+      "metadata": {
+        "name": "cluster-b"
+      },
+      "spec": {
+        "cluster": {
+          "existing": {
+            "secretRef": {
+              "key": "kubeconfig",
+              "name": "k"
+            }
+          },
+          "source": "Existing"
+        },
+        "stack": "Standard"
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2025-01-01T00:00:00Z",
+            "reason": "Available",
+            "status": "True",
+            "type": "Ready"
+          }
+        ],
+        "gateway": {
+          "address": "10.0.0.1",
+          "hostname": "cluster-b.clusters.example.com"
+        },
+        "providerConfigRef": {
+          "name": "cluster-b"
+        },
+        "schedulablePools": [
+          {
+            "devices": [
+              {
+                "capacity": {
+                  "memory": {
+                    "value": "141Gi"
+                  }
+                },
+                "claim": "DRA",
+                "count": 1,
+                "deviceClassName": "gpu.nvidia.com",
+                "driver": "gpu.nvidia.com",
+                "name": "gpu"
+              }
+            ],
+            "name": "default",
+            "nodes": 2
+          }
+        ]
+      }
+    }
+  ],
+  "all_replicas": [],
+  "want": []
+}

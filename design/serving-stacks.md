@@ -294,9 +294,13 @@ spec:
 
 The pinned operator accepts separate role PodTemplates and selects native engine
 sidecar mode from `initContainers[name=runtime]` with `restartPolicy: Always` in
-the serving member. Modelplane injects it only into serving members.
-Compute-only Workers never receive one, even when they share gRPC flags with
-the Leader. The operator preserves
+the serving member. Modelplane injects it into serving members and explicit
+TensorRT-LLM telemetry listeners.
+vLLM/SGLang Workers never receive one, even when they share gRPC flags with
+the Leader. TensorRT-LLM data-parallel Workers exposing gRPC get a telemetry sidecar.
+Tensor-parallel Workers running `sshd` have no listener and no sidecar.
+OpenEngine identifies a telemetry follower without registering another
+inference worker. The operator preserves
 native engine image entrypoints, commands, arguments and probes and skips engine
 backend launch hooks. Modelplane renames `engine` to DGD's `main` and adds its
 placement, device claims, topology aliases and cache mounts. Other containers
@@ -310,7 +314,7 @@ supplies the runtime version needed for dated image tags. An operator/runtime
 upgrade is a Modelplane stack change, rather than a per-deployment image edit.
 
 The native launcher takes precedence over image-name recognition. Ambiguous or
-unsupported backends fail before composition. Currently vLLM and SGLang are
+unsupported backends fail before composition. Currently vLLM, SGLang and TensorRT-LLM OpenEngine are
 supported. The adapter parses supported native interfaces rather than modeling
 arbitrary engine behavior. This is a bounded exception to the unopinionated
 deployment design: a new engine or an opaque wrapper needs an adapter change on
@@ -333,6 +337,16 @@ serving member advertises native gRPC through a named `grpc` port or a gRPC
 readiness probe. That metadata defers stack-specific port checks to placement.
 Explicit Dynamo also defers HTTP checks, while reserving `main`, `runtime`,
 `frontend` and rejecting the DRA-incompatible power annotation at admission.
+
+TensorRT-LLM recognition includes its native CLI, Python module and image names.
+Its adapter requires OpenEngine gRPC, infers the model source and native port,
+forwards an explicit maximum sequence length, and generates a Control.Health
+probe only when none was authored. The native `--served_model_name` flag sets
+the name returned by OpenEngine's `GetModelInfo` and registered by the sidecar.
+Users pass `$(MODELPLANE_SERVED_MODEL_NAME)`, as for the other native engines.
+The existing endpoint rewrite uses that served name on both stacks. Model paths
+can use the engine's env and mounts, and source changes roll normally with the
+stable served alias.
 
 Future checkpoint, GMS or failover support needs component configuration and,
 where required, cluster infrastructure. These capabilities need additional

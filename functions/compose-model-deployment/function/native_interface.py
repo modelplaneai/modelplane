@@ -24,6 +24,7 @@ import shlex
 from dataclasses import dataclass
 
 _MAX_PORT = 65535
+_MAX_CONTEXT = 4294967295
 _SHELL_ARGC = 3
 
 
@@ -31,6 +32,8 @@ _SHELL_ARGC = 3
 class Interface:
     backend: str
     grpc_port: int | None
+    model_path: str | None = None
+    context_length: str | None = None
 
 
 def argv(container: dict) -> list[str]:
@@ -55,12 +58,15 @@ def _launches(tokens: list[str]) -> list[tuple[int, str]]:
             found.append((i, "vllm"))
         elif command == "sglang-server":
             found.append((i, "sglang"))
+        elif command == "trtllm-serve":
+            found.append((i, "trtllm"))
         elif token == "-m":
             for module, framework in (
                 ("vllm", "vllm"),
                 ("sglang", "sglang"),
+                ("tensorrt_llm.commands.serve", "trtllm"),
             ):
-                if following == module or following.startswith(module + "."):
+                if following == module or (framework != "trtllm" and following.startswith(module + ".")):
                     found.append((max(i - 1, 0), framework))
     return found
 
@@ -78,7 +84,7 @@ def backend(container: dict) -> str | None:
         image = container["image"].split("@", 1)[0]
         repository, _, name = image.rpartition("/")
         image = f"{repository}/{name.split(':', 1)[0]}".lower()
-        for name, pattern in (("vllm", "vllm"), ("sglang", "sglang")):
+        for name, pattern in (("vllm", "vllm"), ("sglang", "sglang"), ("trtllm", "(?:tensorrt[-_]?llm|trtllm)")):
             if re.search(rf"(?:^|[/_-]){pattern}(?:$|[/_-])", image):
                 found.add(name)
     if len(found) > 1:
@@ -93,6 +99,20 @@ def _native_tokens(container: dict) -> list[str]:
     start = launches[-1][0] if launches else 0
     end = next((i for i in range(start, len(tokens)) if tokens[i] in {";", "&&", "||", "|", "&"}), len(tokens))
     return tokens[start:end]
+
+
+def needs_runtime(member: dict) -> bool:
+    """TRT DP workers expose OpenEngine; TP followers and vLLM/SGLang workers do not."""
+    if member.get("role") != "Worker":
+        return True
+    container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
+    if backend(container) != "trtllm":
+        return False
+    return (
+        "--grpc" in _native_tokens(container)
+        or any(p.get("name") == "grpc" for p in container.get("ports") or [])
+        or bool(container.get("readinessProbe", {}).get("grpc"))
+    )
 
 
 def flag(tokens: list[str], name: str) -> str | None:
@@ -110,8 +130,24 @@ def flag(tokens: list[str], name: str) -> str | None:
     return next(iter(values), None)
 
 
-def _grpc_port(container: dict, tokens: list[str]) -> int | None:
+def _argument(value: str, container: dict) -> str:
+    """Translate simple shell environment references for generated exec-form arguments."""
+    command = container.get("command") or []
+    if command and command[0].rsplit("/", 1)[-1] in {"sh", "bash", "dash"}:
+        value = re.sub(
+            r"\$\{([A-Za-z_][A-Za-z_0-9]*)\}|\$([A-Za-z_][A-Za-z_0-9]*)", lambda m: f"$({m[1] or m[2]})", value
+        )
+    if "`" in value or re.search(r"\$\((?![A-Za-z_][A-Za-z_0-9]*\))", value):
+        raise ValueError("TensorRT-LLM model arguments require a concrete value or an environment variable")
+    return value
+
+
+def _grpc_port(container: dict, framework: str, tokens: list[str]) -> int | None:
     port_flag = "--grpc-port"
+    if framework == "trtllm":
+        if "--grpc" not in tokens or flag(tokens, "--grpc-protocol") != "openengine":
+            raise ValueError("TensorRT-LLM requires --grpc --grpc-protocol openengine")
+        port_flag = "--port"
     declared = {p["containerPort"] for p in container.get("ports") or [] if p.get("name") == "grpc"}
     value = flag(tokens, port_flag)
     if value is not None:
@@ -130,13 +166,51 @@ def _grpc_port(container: dict, tokens: list[str]) -> int | None:
     return port
 
 
+def _context_length(container: dict, tokens: list[str]) -> str | None:
+    context = flag(tokens, "--max_seq_len")
+    if context is None:
+        return None
+    context = _argument(context, container)
+    if not re.fullmatch(r"\$\([A-Za-z_][A-Za-z_0-9]*\)", context):
+        try:
+            if not 1 <= int(context) <= _MAX_CONTEXT:
+                raise ValueError
+        except ValueError as err:
+            raise ValueError(
+                "TensorRT-LLM --max_seq_len must be an integer in 1..4294967295 or environment variable"
+            ) from err
+    return context
+
+
+def _model_path(container: dict, tokens: list[str]) -> str:
+    args = container.get("args") or []
+    for i, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] == "trtllm-serve":
+            args = tokens[i + 1 :]
+            break
+        if token == "-m" and tokens[i + 1 : i + 2] == ["tensorrt_llm.commands.serve"]:
+            args = tokens[i + 2 :]
+            break
+    if args and args[0] == "serve":
+        args = args[1:]
+    model = flag(tokens, "--model-path") or flag(tokens, "--model")
+    if model is None and args and not args[0].startswith("-"):
+        model = args[0]
+    if not model:
+        raise ValueError("TensorRT-LLM requires an identifiable native model argument for its runtime sidecar")
+    return _argument(model, container)
+
+
 def inspect(container: dict) -> Interface:
-    """Resolve the recognized native backend and gRPC listener."""
+    """Resolve native gRPC and the extra TensorRT-LLM model metadata arguments."""
     framework = backend(container)
     if framework is None:
-        raise ValueError("Cannot identify one native vLLM or SGLang backend")
+        raise ValueError("Cannot identify one native vLLM, SGLang or TensorRT-LLM backend")
     tokens = _native_tokens(container)
-    return Interface(framework, _grpc_port(container, tokens))
+    port = _grpc_port(container, framework, tokens)
+    model = _model_path(container, tokens) if framework == "trtllm" else None
+    context = _context_length(container, tokens) if framework == "trtllm" else None
+    return Interface(framework, port, model, context)
 
 
 def system_port(pod: dict, interface: Interface) -> int:
@@ -210,12 +284,16 @@ def frontend_env(spec: dict) -> list[dict]:
 
 def runtime_args(interface: Interface, phase: str | None) -> list[str]:
     args = ["--grpc-endpoint", f"127.0.0.1:{interface.grpc_port}"]
+    if interface.model_path is not None:
+        args.extend(["--model-path", interface.model_path])
+    if interface.context_length is not None:
+        args.extend(["--context-length", interface.context_length])
     if phase:
         args.extend(["--disaggregation-mode", phase.lower()])
     return args
 
 
-def _validate_member(engine_name: str, member: dict) -> Interface | None:
+def _validate_member(engine_name: str, member: dict, *, cached: bool) -> Interface | None:
     template = member["template"]
     if "dynamo.nvidia.com/gpu-power-limit" in template.get("metadata", {}).get("annotations", {}):
         raise ValueError("Dynamo gpu-power-limit annotations are incompatible with Modelplane DRA claims")
@@ -230,11 +308,11 @@ def _validate_member(engine_name: str, member: dict) -> Interface | None:
         target = (probe.get("httpGet") or probe.get("tcpSocket") or {}).get("port")
         if isinstance(target, str) and target not in names:
             raise ValueError("Dynamo engine probes using named ports must explicitly declare those ports")
-    if member.get("role") == "Worker":
+    if not needs_runtime(member):
         return None
     if backend(container) is None:
         raise ValueError(
-            f"Cannot identify one native vLLM or SGLang backend for engine {engine_name}; "
+            f"Cannot identify one native vLLM, SGLang or TensorRT-LLM backend for engine {engine_name}; "
             "use a recognizable native server command or engine image"
         )
     interface = inspect(container)
@@ -245,15 +323,26 @@ def _validate_member(engine_name: str, member: dict) -> Interface | None:
             "and declare its grpc port, gRPC readiness probe or --grpc-port"
         )
     system_port(pod, interface)
+    arguments = [interface.model_path or "", interface.context_length or ""]
+    required = {name for value in arguments for name in re.findall(r"\$\(([A-Za-z_][A-Za-z_0-9]*)\)", value)}
+    available = {e["name"] for e in container.get("env") or []} | {
+        "MODELPLANE_RANK",
+        "MODELPLANE_LEADER_ADDRESS",
+        "MODELPLANE_SERVED_MODEL_NAME",
+    }
+    if cached:
+        available.add("HF_HUB_CACHE")
+    if missing := required - available:
+        raise ValueError(f"Declare TensorRT-LLM runtime argument variables in engine.env: {', '.join(sorted(missing))}")
     return interface
 
 
 def _validate_model_env(spec: dict) -> None:
     for engine in spec["engines"]:
         for member in engine["members"]:
-            if member.get("role") == "Worker":
-                continue
             container = next(c for c in member["template"]["spec"]["containers"] if c["name"] == "engine")
+            if not needs_runtime(member):
+                continue
             copied = {e["name"] for e in model_env(container, include_mounts=True)}
             if "DYN_SYSTEM_PORT" in copied:
                 raise ValueError("Dynamo manages DYN_SYSTEM_PORT for generated runtime sidecars")
@@ -276,7 +365,7 @@ def validate_dynamo(spec: dict) -> str | None:
             if engine["name"] == "frontend":
                 raise ValueError("Dynamo reserves engine name frontend for its router component")
             for member in engine["members"]:
-                interface = _validate_member(engine["name"], member)
+                interface = _validate_member(engine["name"], member, cached=bool(spec.get("modelCacheRef")))
                 if interface:
                     backends.add(interface.backend)
         if len(backends) != 1:
@@ -303,6 +392,12 @@ def standard_ports(spec: dict) -> str | None:
             ]
             declarations = [c for c in containers if any(p["containerPort"] == port for p in c.get("ports") or [])]
             other_serves = any(c["name"] != "engine" for c in declarations)
+            try:
+                grpc_only = backend(container) == "trtllm" and "--grpc" in _native_tokens(container)
+            except ValueError:
+                grpc_only = False
+            if grpc_only and not other_serves:
+                return "Standard requires HTTP serving; TensorRT-LLM --grpc disables its OpenAI HTTP server"
             other_http = any(
                 p.get("name") == "http" and p["containerPort"] != port for p in container.get("ports") or []
             )

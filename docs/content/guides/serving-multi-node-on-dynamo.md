@@ -124,3 +124,23 @@ kubectl logs -n mp-ml-team-51733 -l modelplane.ai/role=Leader -c main --tail=-1 
 # [Worker 0] Trying source worker 63d91022 (266 tensors)
 ```
 <!-- vale write-good.Passive = YES -->
+
+## Native TensorRT-LLM
+
+A TensorRT-LLM OpenEngine template uses the same deployment API. This single-node
+example leaves runtime sidecars, frontend and readiness generation to Modelplane:
+
+{{< manifests "guides/serving-multi-node-on-dynamo/model-deployment-trtllm.yaml" >}}
+
+Modelplane forwards the native model source and maximum sequence length to the
+runtime. The native `--served_model_name=$(MODELPLANE_SERVED_MODEL_NAME)` flag
+sets the name reported by OpenEngine and registered by the sidecar. Clients
+continue to use the ModelService name through the existing endpoint rewrite.
+The model source can use the engine's environment entries and mounted files.
+
+For multi-node tensor parallelism, only the leader exposes OpenEngine and gets
+a sidecar. A Worker running `sshd` for the native MPI launch has none. For
+multi-node data parallelism, each Worker exposing a gRPC listener gets a
+telemetry sidecar. OpenEngine identifies the node's role, and its follower
+sidecar relays local KV events without registering another inference worker.
+Native process launch and KV-transfer configuration remain in member templates.
