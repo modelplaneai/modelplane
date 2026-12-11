@@ -33,16 +33,16 @@ spec:
       pathPrefix: _output/functions/compose-coreweave-cluster
   - source: Tarball
     tarball:
+      name: compose-data-resource
+      pathPrefix: _output/functions/compose-data-resource
+  - source: Tarball
+    tarball:
       name: compose-eks-cluster
       pathPrefix: _output/functions/compose-eks-cluster
   - source: Tarball
     tarball:
       name: compose-gke-cluster
       pathPrefix: _output/functions/compose-gke-cluster
-  - source: Tarball
-    tarball:
-      name: compose-inference-class
-      pathPrefix: _output/functions/compose-inference-class
   - source: Tarball
     tarball:
       name: compose-inference-cluster
