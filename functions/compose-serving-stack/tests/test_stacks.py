@@ -1002,3 +1002,96 @@ def test_join_not_mutated() -> None:
     assert op.values is not None
     assert "nvidiaDriverCRD" not in op.values["driver"]
     assert dra.depends_on == ["gpu-operator"]
+
+
+@dataclasses.dataclass
+class LocalDiskComponentsCase:
+    """A test case for localdisk.components."""
+
+    name: str
+    reason: str
+    pools: list[str]
+    want: list[stacks.Component]
+
+
+LOCAL_DISK_COMPONENTS_CASES = [
+    LocalDiskComponentsCase(
+        name="TwoPools",
+        reason="The driver's node DaemonSet runs on every listed pool.",
+        pools=["h200-pool", "b300-pool"],
+        want=[
+            stacks.Manifests(
+                key="local-csi-driver-namespace",
+                manifests=[
+                    {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "local-csi-driver"}},
+                    {
+                        "apiVersion": "v1",
+                        "kind": "ResourceQuota",
+                        "metadata": {"name": "allow-critical-pods", "namespace": "local-csi-driver"},
+                        "spec": {
+                            "hard": {"pods": "1000"},
+                            "scopeSelector": {
+                                "matchExpressions": [
+                                    {
+                                        "operator": "In",
+                                        "scopeName": "PriorityClass",
+                                        "values": ["system-node-critical", "system-cluster-critical"],
+                                    }
+                                ]
+                            },
+                        },
+                    },
+                ],
+            ),
+            stacks.Chart(
+                key="local-csi-driver",
+                release="mp-local-csi-driver",
+                namespace="local-csi-driver",
+                chart="local-csi-driver",
+                repository="oci://localcsidriver.azurecr.io/acstor/charts",
+                version="0.4.4",
+                depends_on=["local-csi-driver-namespace"],
+                values={
+                    "diskSelection": {"addonModels": [f"nvme_card{i}" for i in range(32)]},
+                    "daemonset": {
+                        "nodeAffinity": {
+                            "requiredDuringSchedulingIgnoredDuringExecution": {
+                                "nodeSelectorTerms": [
+                                    {
+                                        "matchExpressions": [
+                                            {
+                                                "key": "modelplane.ai/pool",
+                                                "operator": "In",
+                                                "values": ["b300-pool", "h200-pool"],
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                },
+            ),
+            stacks.Manifests(
+                key="local-disk",
+                manifests=[
+                    {
+                        "apiVersion": "storage.k8s.io/v1",
+                        "kind": "StorageClass",
+                        "metadata": {"name": "modelplane-local"},
+                        "provisioner": "localdisk.csi.acstor.io",
+                        "reclaimPolicy": "Delete",
+                        "volumeBindingMode": "WaitForFirstConsumer",
+                        "allowVolumeExpansion": True,
+                    },
+                ],
+            ),
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("case", LOCAL_DISK_COMPONENTS_CASES, ids=lambda case: case.name)
+def test_local_disk_components(case: LocalDiskComponentsCase) -> None:
+    """localdisk.components installs the driver on the listed pools and publishes the StorageClass."""
+    assert stacks.localdisk.components(case.pools) == case.want, case.reason

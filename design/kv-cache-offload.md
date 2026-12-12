@@ -12,7 +12,8 @@ can move entries to system memory and then to local disk. Modelplane already
 provides system memory, but deployment authors need a way to find and mount
 local disk on whichever cluster the fleet scheduler selects.
 
-An InferenceClass advertises local disk as a synthetic device. A
+An InferenceClass turns on local disk in its provisioning block, and a
+synthetic device advertises the disk to the fleet scheduler. A
 ModelDeployment selects a pool by disk size and declares a generic ephemeral
 volume in its pod template. Modelplane installs the same local-disk CSI driver
 and StorageClass on EKS, GKE, and AKS. The engine uses its own flags for
@@ -58,12 +59,17 @@ cache retention across pod replacement are out of scope.
 
 ### Describe the pool
 
-An InferenceClass uses `claim: Synthetic` and the driver
-`localdisk.modelplane.ai` to describe a node's local storage. Its `size` is
-the capacity available for volumes on an empty node. The platform team sets a
-size within the driver's usable capacity for the instance type. The fleet
-scheduler uses this value for placement. Modelplane also uses it for
-autoscaler simulation.
+An InferenceClass turns on local disk with `localDisk: {}` under its
+provider's `provisioning` block. On GKE, `localDisk.localSSDCount` sets the
+number of Local SSDs, and 0 or no value means the machine type's bundled disks.
+A separate `claim: Synthetic` device describes the disk to the fleet scheduler.
+It's only a scheduling hint, and Modelplane never reads its driver name, so any
+name works. Its `size` is the capacity available for volumes on an empty node,
+within the driver's usable capacity for the instance type. The hint and
+`localDisk` can disagree. A class can advertise disk without `localDisk`, or
+on a provider that has no `localDisk`, and the fleet scheduler still places
+deployments on its pools. The `modelplane-local` volume then never binds, and
+the mismatch shows only as a Pending pod.
 
 ```yaml
 apiVersion: modelplane.ai/v1alpha1
@@ -80,6 +86,8 @@ spec:
       accelerator:
         type: nvidia-b300
         count: 8
+      # Give the instance store to Modelplane's local disk driver.
+      localDisk: {}
   devices:
   - name: gpu
     claim: DRA
@@ -91,9 +99,10 @@ spec:
       cudaComputeCapability: { version: "10.3.0" }
     capacity:
       memory: { value: "250Gi" }
+  # A scheduling hint only. Modelplane never reads the driver name.
   - name: localdisk
     claim: Synthetic
-    driver: localdisk.modelplane.ai
+    driver: nvme.example.org
     capacity:
       # Advertised capacity per node, within the driver's usable capacity.
       size: { value: "24Ti" }
@@ -105,9 +114,9 @@ The serving stack installs [Azure/local-csi-driver][driver] and publishes
 `modelplane-local` with the provisioner `localdisk.csi.acstor.io`,
 `WaitForFirstConsumer` binding and a `Delete` reclaim policy. The CSI driver
 enables storage capacity tracking through `CSIDriver.spec.storageCapacity`.
-`localdisk.modelplane.ai` is the device selector key in the fleet.
-The CSI driver runs its node component only on pools that advertise the
-device. It uses eligible raw NVMe disks and stripes them into a volume group.
+The CSI driver runs its node component only on pools whose class sets
+`localDisk`. It uses eligible raw NVMe disks and stripes them into a volume
+group.
 
 | Managed provider | Disk setup |
 | --- | --- |
@@ -124,10 +133,9 @@ Modelplane provisions clusters on EKS, GKE, AKS, Nebius, Vultr, Civo, CoreWeave,
 and UpCloud. EKS, GKE, and AKS are the initial targets for managed disk setup
 because they expose raw local NVMe and have a disk discovery path for this
 driver. To add a provider, verify how it exposes the disks, how the driver
-finds them and how the autoscaler handles volume requests.
-Modelplane rejects managed pools that advertise local disk on other
-providers. With `source: Existing`, the operator supplies the same
-StorageClass contract on pools whose class advertises local disk.
+finds them and how the autoscaler handles volume requests. Only the EKS, GKE
+and AKS provisioning blocks have `localDisk`. With `source: Existing`, the
+operator supplies the same StorageClass contract on the pools that need it.
 [Supported providers][providers]
 
 ### Select a pool and mount a volume
@@ -171,8 +179,8 @@ spec:
             - name: disk
               selectors:
               - cel: >-
-                  device.driver == "localdisk.modelplane.ai" &&
-                  device.capacity["localdisk.modelplane.ai"].size.compareTo(quantity("20Ti")) >= 0
+                  device.driver == "nvme.example.org" &&
+                  device.capacity["nvme.example.org"].size.compareTo(quantity("20Ti")) >= 0
           template:
             spec:
               containers:
@@ -231,28 +239,35 @@ namespace's PVC quotas. [Kubernetes ephemeral volumes][ephemeral]
 
 ### Scale disk pools
 
-Modelplane publishes a `CSIStorageCapacity` for `modelplane-local` for each
-disk pool. Its topology selector matches the pool's `modelplane.ai/pool` label and
-`cluster-autoscaler.kubernetes.io/template-node=true`. Its capacity is the
-class's `size`. The cluster scheduler uses the capacity from the driver for
-real nodes. The autoscaler uses the pool's capacity for simulated nodes.
+The InferenceCluster keeps disk pools at a fixed size. It rejects a pool whose
+class sets `localDisk` unless its `nodeCount`, `minNodeCount` and
+`maxNodeCount` match. Autoscaling a disk pool needs a `CSIStorageCapacity` for
+`modelplane-local` for each pool, which Modelplane doesn't publish yet. Its
+topology selector matches the pool's `modelplane.ai/pool` label and
+`cluster-autoscaler.kubernetes.io/template-node=true`. When disk pools
+autoscale, `localDisk` gains a `size` that sets this template capacity.
+Modelplane never reads the synthetic device. A class then states its size
+twice: on the device for the fleet scheduler and on `localDisk` for the
+template. The cluster scheduler uses the capacity from the driver for real
+nodes. The autoscaler uses the template capacity for simulated nodes.
 Upstream Cluster Autoscaler 1.35.1 supports the template label, and the
 upstream project also includes it in 1.34.4 and backports it to the 1.33
 branch. [Autoscaler 1.35.1 FAQ][ca], [1.34.4 FAQ][ca134], [1.33 backport][ca133]
 
 Each provider needs the template capacity, including for pools at zero
-nodes. If the class advertises too much disk, the autoscaler can add nodes
-that cannot satisfy the PVC. A simulation that fits one pod per node can add
-four unusable nodes for four pending pods. If the template continues to match
-the advertised capacity, later loops can add nodes up to the pool's maximum.
+nodes. If the template capacity is larger than a node's disk, the autoscaler
+can add nodes that cannot satisfy the PVC. A simulation that fits one pod per
+node can add four unusable nodes for four pending pods. If the template
+capacity stays the same, later loops can add nodes up to the pool's maximum.
 The workload cluster still checks each real node's capacity.
 
-Use fixed-size disk pools until the provider's autoscaler passes the
-storage checks. Test a deployment with both its GPU claim and local PVC.
-Check that the pool grows from zero and adds a node when the existing nodes
-run out of disk. Check that a request larger than the template capacity leaves
-the pool at its current size. The driver guide describes the failure when the
-autoscaler lacks capacity for the simulated node. [Driver limitations][driver-limits]
+Modelplane allows only fixed-size disk pools until the provider's autoscaler
+passes the storage checks. Test a deployment with both its GPU claim and local
+PVC. Check that the pool grows from zero and adds a node when the existing
+nodes run out of disk. Check that a request larger than the template capacity
+leaves the pool at its current size. The driver guide describes the failure
+when the autoscaler lacks capacity for the simulated node.
+[Driver limitations][driver-limits]
 
 Google's docs leave the CSI template label unspecified for both managed
 autoscaling and node pool auto-creation. Test scale-up on a

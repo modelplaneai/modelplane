@@ -144,6 +144,16 @@ spec:
                       description: Boot disk size in GB.
                       minimum: 10
                       maximum: 65536
+                    localSSDCount:
+                      type: integer
+                      minimum: 0
+                      description: >-
+                        Attach this many Local SSDs as raw block devices, for
+                        the serving stack's local disk driver. 0 attaches the
+                        machine type's bundled Local SSDs, on machine types
+                        that come with them, such as A3, A4 and G2. Omit for
+                        no raw block Local SSD. GKE can't change it on an
+                        existing node pool.
                     nodeCount:
                       type: integer
                       default: 1

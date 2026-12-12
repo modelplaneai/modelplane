@@ -90,6 +90,20 @@ class Gpu(BaseModel):
     """
 
 
+class PoolModel(BaseModel):
+    name: constr(min_length=1, max_length=40)
+    """
+    Name of the node pool.
+    """
+
+
+class LocalDisk(BaseModel):
+    pools: list[PoolModel] | None = Field(None, max_length=32)
+    """
+    Node pools with local disk, keyed by the pool name the cluster composition labels the pool's nodes with (modelplane.ai/pool).
+    """
+
+
 class Secret(BaseModel):
     key: constr(max_length=253)
     """
@@ -144,6 +158,10 @@ class Spec(BaseModel):
     gpu: Gpu | None = None
     """
     GPU driver configuration for the stack's GPU Operator install, projected from the InferenceCluster's node pools by the cluster composition.
+    """
+    localDisk: LocalDisk | None = None
+    """
+    Node-local disk for volumes, projected by the cluster composition from the node pools whose InferenceClass sets provisioning localDisk. When it lists pools, the stack installs a local CSI driver on them and publishes the modelplane-local StorageClass.
     """
     secrets: list[Secret] = Field(..., max_length=8, min_length=1)
     """
