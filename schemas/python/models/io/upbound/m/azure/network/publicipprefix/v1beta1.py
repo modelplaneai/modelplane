@@ -93,7 +93,7 @@ class ForProvider(BaseModel):
     """
     sku: str | None = None
     """
-    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard. Changing this forces a new resource to be created.
+    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard.
     """
     skuTier: str | None = None
     """
@@ -128,7 +128,7 @@ class InitProvider(BaseModel):
     """
     sku: str | None = None
     """
-    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard. Changing this forces a new resource to be created.
+    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard.
     """
     skuTier: str | None = None
     """
@@ -237,7 +237,7 @@ class AtProvider(BaseModel):
     """
     sku: str | None = None
     """
-    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard. Changing this forces a new resource to be created.
+    The SKU of the Public IP Prefix. Possible values are Standard and StandardV2. Defaults to Standard.
     """
     skuTier: str | None = None
     """
