@@ -220,10 +220,6 @@ def _k8s_object(
     re-observing on its fast poll until the query passes.
     """
     obj = k8sobjv1alpha1.Object(
-        # Only set metadata when present. Under exclude_unset serialization,
-        # passing metadata=None would emit a null metadata into the composed
-        # resource rather than omitting it.
-        **({"metadata": metadata} if metadata is not None else {}),
         spec=k8sobjv1alpha1.Spec(
             providerConfigRef=k8sobjv1alpha1.ProviderConfigRef(
                 kind="ProviderConfig",
@@ -234,6 +230,11 @@ def _k8s_object(
             ),
         ),
     )
+    # Only set metadata when present. Under exclude_unset serialization,
+    # passing metadata=None would emit a null metadata into the composed
+    # resource rather than omitting it.
+    if metadata is not None:
+        obj.metadata = metadata
     if management_policies:
         obj.spec.managementPolicies = management_policies
     if ready_when is not None:
