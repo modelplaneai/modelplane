@@ -95,6 +95,7 @@ def _serving_stack(
     secrets: list[v1alpha1.Secret],
     gateway: v1alpha1.Gateway,
     gpu: v1alpha1.Gpu | None,
+    local_disk: v1alpha1.LocalDisk | None,
     dra_drivers: list[str] | None,
 ) -> fnv1.Resource:
     """The observed ServingStack, test-backend in namespace test-ns.
@@ -102,7 +103,7 @@ def _serving_stack(
     dra_drivers populates spec.draDrivers; None leaves the field absent,
     which means the same as empty: only the untagged components install.
     """
-    spec = v1alpha1.Spec(cloud=cloud, stack=stack, secrets=secrets, gateway=gateway, gpu=gpu)
+    spec = v1alpha1.Spec(cloud=cloud, stack=stack, secrets=secrets, gateway=gateway, gpu=gpu, localDisk=local_disk)
     if dra_drivers is not None:
         spec.draDrivers = [v1alpha1.DraDriver(d) for d in dra_drivers]
     return fnv1.Resource(
@@ -1964,6 +1965,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
             ),
         ),
@@ -2141,6 +2143,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -2573,6 +2576,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -3291,6 +3295,7 @@ COMPOSE_CASES = [
                     ],
                     gateway=v1alpha1.Gateway(hostname="test-backend.gateways.example.com"),
                     gpu=None,
+                    local_disk=None,
                 ),
             ),
         ),
@@ -3422,6 +3427,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -3599,6 +3605,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -3776,6 +3783,7 @@ COMPOSE_CASES = [
                     secrets=[v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig")],
                     gateway=v1alpha1.Gateway(hostname="gw.clusters.example.com"),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -3927,6 +3935,7 @@ COMPOSE_CASES = [
                     secrets=[v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig")],
                     gateway=v1alpha1.Gateway(hostname="test-backend.gateways.example.com"),
                     gpu=v1alpha1.Gpu(pools=[v1alpha1.Pool(name="h100-pool", disableNvLink=True)]),
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -4384,6 +4393,7 @@ COMPOSE_CASES = [
                     secrets=[v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig")],
                     gateway=v1alpha1.Gateway(hostname="test-backend.gateways.example.com"),
                     gpu=v1alpha1.Gpu(pools=[v1alpha1.Pool(name="l40s-pool", disableNvLink=False)]),
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -4701,6 +4711,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -4966,6 +4977,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -5295,6 +5307,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -5566,6 +5579,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -5840,6 +5854,7 @@ COMPOSE_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_kubernetes_provider_config(),
@@ -6152,6 +6167,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -6257,6 +6273,144 @@ COMPOSED_RESOURCE_KEYS_CASES = [
         },
     ),
     ComposedResourceKeysCase(
+        name="EKSLocalDisk",
+        reason="A pool with local disk adds the local CSI driver and its StorageClass.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_serving_stack(
+                    cloud="EKS",
+                    stack="Standard",
+                    dra_drivers=["gpu.nvidia.com"],
+                    secrets=[
+                        v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig"),
+                        v1alpha1.Secret(type="GoogleApplicationCredentials", name="sa-secret", key="private_key"),
+                    ],
+                    gateway=v1alpha1.Gateway(
+                        hostname="test-backend.gateways.example.com",
+                        clientCAs=[
+                            v1alpha1.ClientCA(
+                                name="eu",
+                                certificate="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
+                            )
+                        ],
+                    ),
+                    gpu=None,
+                    local_disk=v1alpha1.LocalDisk(pools=[v1alpha1.PoolModel(name="b300-pool")]),
+                ),
+                resources={
+                    "local-csi-driver-namespace-local-csi-driver": _observed_ready(),
+                    "local-csi-driver-namespace-allow-critical-pods": _observed_ready(),
+                    "local-csi-driver": _observed_ready(),
+                    "provider-config-kubernetes": _observed_ready(),
+                    "provider-config-helm": _observed_ready(),
+                    "gateway": _observed_ready(),
+                    "gateway-class": _observed_ready(),
+                    "gateway-ca-certificate": _observed_ready(),
+                    "gateway-ca-issuer": _observed_ready(),
+                    "gateway-serving-certificate": _observed_ready(),
+                    "gateway-ca-bundle": _observed_ready(),
+                    "gateway-ca-configmap": _observed_ready(),
+                    "gateway-client-ca-bundle": _observed_ready(),
+                    "gateway-client-auth": _observed_ready(),
+                    "usage-gateway-class-by-gateway": _observed_ready(),
+                    "usage-envoy-gateway-by-gateway-class": _observed_ready(),
+                    "ai-gateway": _observed_ready(),
+                    "ai-gateway-crds": _observed_ready(),
+                    "cluster-agent": _observed_ready(),
+                    "dra-driver-critical-pods-quota": _observed_ready(),
+                    "envoy-gateway": _observed_ready(),
+                    "gaie-crds-inferenceobjectives.inference.networking.x-k8s.io": _observed_ready(),
+                    "gaie-crds-inferencepools.inference.networking.k8s.io": _observed_ready(),
+                    "gaie-crds-inferencepools.inference.networking.x-k8s.io": _observed_ready(),
+                    "gateway-namespace": _observed_ready(),
+                    "gateway-proxy": _observed_ready(),
+                    "gateway-selfsigned-issuer": _observed_ready(),
+                    "trust-manager": _observed_ready(),
+                    "usage-ai-gateway-crds-by-ai-gateway": _observed_ready(),
+                    "usage-cert-manager-by-envoy-gateway": _observed_ready(),
+                    "usage-cert-manager-by-gateway-selfsigned-issuer": _observed_ready(),
+                    "usage-gateway-namespace-by-gateway-proxy": _observed_ready(),
+                    "usage-gateway-namespace-by-cluster-agent": _observed_ready(),
+                    "usage-gateway-namespace-by-gateway-selfsigned-issuer": _observed_ready(),
+                    "usage-gateway-selfsigned-issuer-by-trust-manager": _observed_ready(),
+                    "cert-manager": _observed_ready(),
+                    "gpu-operator": _observed_ready(),
+                    "node-feature-discovery": _observed_ready(),
+                    "nodewright-operator": _observed_ready(),
+                    "nvidia-dra-driver-gpu": _observed_ready(),
+                    "nvsentinel": _observed_ready(),
+                    "usage-cert-manager-by-gpu-operator": _observed_ready(),
+                    "usage-cert-manager-by-nvsentinel": _observed_ready(),
+                    "usage-gpu-operator-by-nvidia-dra-driver-gpu": _observed_ready(),
+                    "usage-gpu-operator-by-nvsentinel": _observed_ready(),
+                    "usage-node-feature-discovery-by-gpu-operator": _observed_ready(),
+                    "leader-worker-set": _observed_ready(),
+                },
+            ),
+        ),
+        want={
+            # The local disk components.
+            "local-csi-driver",
+            "local-disk",
+            "local-csi-driver-namespace-local-csi-driver",
+            "local-csi-driver-namespace-allow-critical-pods",
+            "usage-local-csi-driver-namespace-local-csi-driver-by-local-csi-driver",
+            "usage-local-csi-driver-namespace-allow-critical-pods-by-local-csi-driver",
+            # Every cloud and stack.
+            "provider-config-kubernetes",
+            "provider-config-helm",
+            "gateway",
+            "gateway-class",
+            "gateway-ca-certificate",
+            "gateway-ca-issuer",
+            "gateway-serving-certificate",
+            "gateway-ca-bundle",
+            "gateway-ca-configmap",
+            "gateway-client-ca-bundle",
+            "gateway-client-auth",
+            "usage-gateway-class-by-gateway",
+            "usage-envoy-gateway-by-gateway-class",
+            # The common components.
+            "ai-gateway",
+            "ai-gateway-crds",
+            "cluster-agent",
+            "dra-driver-critical-pods-quota",
+            "envoy-gateway",
+            "gaie-crds-inferenceobjectives.inference.networking.x-k8s.io",
+            "gaie-crds-inferencepools.inference.networking.k8s.io",
+            "gaie-crds-inferencepools.inference.networking.x-k8s.io",
+            "gateway-namespace",
+            "gateway-proxy",
+            "gateway-selfsigned-issuer",
+            "trust-manager",
+            "usage-ai-gateway-crds-by-ai-gateway",
+            "usage-cert-manager-by-envoy-gateway",
+            "usage-cert-manager-by-gateway-selfsigned-issuer",
+            "usage-gateway-namespace-by-gateway-proxy",
+            "usage-gateway-namespace-by-cluster-agent",
+            "usage-gateway-namespace-by-gateway-selfsigned-issuer",
+            "usage-gateway-selfsigned-issuer-by-trust-manager",
+            # The EKS half, generated from aicr.
+            "cert-manager",
+            "gpu-operator",
+            "dcgm-exporter-clusterrole",
+            "dcgm-exporter-clusterrolebinding",
+            "node-feature-discovery",
+            "nodewright-operator",
+            "nvidia-dra-driver-gpu",
+            "nvsentinel",
+            "usage-cert-manager-by-gpu-operator",
+            "usage-cert-manager-by-nvsentinel",
+            "usage-gpu-operator-by-nvidia-dra-driver-gpu",
+            "usage-gpu-operator-by-nvsentinel",
+            "usage-gpu-operator-by-dcgm-exporter-clusterrole",
+            "usage-gpu-operator-by-dcgm-exporter-clusterrolebinding",
+            "usage-node-feature-discovery-by-gpu-operator",
+            # The Standard stack.
+            "leader-worker-set",
+        },
+    ),
+    ComposedResourceKeysCase(
         name="EKSDynamo",
         reason=(
             "On EKS, the Dynamo stack composes the gateway, the common components, EKS's generated half "
@@ -6282,6 +6436,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -6440,6 +6595,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -6575,6 +6731,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -6738,6 +6895,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -6875,6 +7033,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7040,6 +7199,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7152,6 +7312,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7292,6 +7453,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7401,6 +7563,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7538,6 +7701,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7649,6 +7813,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7788,6 +7953,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -7913,6 +8079,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8066,6 +8233,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8178,6 +8346,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8318,6 +8487,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8428,6 +8598,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8566,6 +8737,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8675,6 +8847,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),
@@ -8793,6 +8966,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
                         ],
                     ),
                     gpu=None,
+                    local_disk=None,
                 ),
                 resources={
                     "provider-config-kubernetes": _observed_ready(),

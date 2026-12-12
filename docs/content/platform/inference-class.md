@@ -60,6 +60,42 @@ reports about `81559Mi` of usable memory, so a class that declares `80Gi` would
 let a `nodeSelector` asking for `>= 80Gi` match the pool but then fail to bind the
 GPU.
 
+## Local disk
+
+Set `localDisk` in an EKS, GKE or AKS class's provisioning to give the pool's
+NVMe disks to a local CSI driver. Engines use them through the
+`modelplane-local` StorageClass to offload KV cache. Add a `Synthetic` device so
+deployments can select the pool. Its driver name can be anything.
+
+```yaml
+spec:
+  provisioning:
+    provider: EKS
+    eks:
+      instanceType: p6-b300.48xlarge
+      diskSizeGb: 200
+      accelerator:
+        type: nvidia-b300
+        count: 8
+      # Give the instance store to Modelplane's local disk driver.
+      localDisk: {}  # Supports localDisk.localSSDCount on GKE only
+  devices:
+  - name: gpu
+    # ...
+  # Pure scheduling hint. Any name; Modelplane never reads it.
+  - name: nvme
+    claim: Synthetic
+    driver: cooldisks.acme.org
+    capacity:
+      size: { value: "24Ti" }
+```
+
+A pool with local disk must be fixed-size: its `nodeCount`, `minNodeCount` and
+`maxNodeCount` must be equal. On GKE, `localSSDCount` sets how many local NVMe
+disks to attach. Omit it or set `0` for the disks that come with the machine
+type, as on the `a3`, `a4` and `g2` series. To change `localDisk` on GKE, add
+a new pool.
+
 ## Examples
 
 {{< tabs >}}

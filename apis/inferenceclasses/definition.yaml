@@ -198,6 +198,22 @@ spec:
                         type: integer
                         default: 100
                         minimum: 10
+                      localDisk:
+                        type: object
+                        description: >-
+                          Give the pool's Local SSDs to Modelplane's local
+                          disk driver. GKE attaches them as raw block
+                          devices. The pool must be fixed-size, and GKE
+                          can't change this on an existing node pool, so a
+                          change needs a new pool.
+                        properties:
+                          localSSDCount:
+                            type: integer
+                            minimum: 0
+                            description: >-
+                              Local SSDs to attach. Omitted or 0 attaches the
+                              machine type's bundled Local SSDs, which only
+                              machine types such as A3, A4 and G2 have.
                       accelerator:
                         type: object
                         description: >-
@@ -242,6 +258,12 @@ spec:
                         type: integer
                         default: 100
                         minimum: 10
+                      localDisk:
+                        type: object
+                        description: >-
+                          Give the instance store NVMe disks to Modelplane's
+                          local disk driver. The node group must be
+                          fixed-size.
                       accelerator:
                         type: object
                         description: >-
@@ -285,6 +307,11 @@ spec:
                         type: integer
                         default: 100
                         minimum: 10
+                      localDisk:
+                        type: object
+                        description: >-
+                          Give the VM's local NVMe disks to Modelplane's local
+                          disk driver. The pool must be fixed-size.
                       accelerator:
                         type: object
                         description: >-
@@ -652,6 +679,9 @@ spec:
                             description: A Kubernetes Quantity (e.g. "141Gi").
                             minLength: 1
                             maxLength: 32
+                            x-kubernetes-validations:
+                            - rule: isQuantity(self)
+                              message: value must be a Kubernetes Quantity.
                   x-kubernetes-validations:
                   - rule: "self.claim != 'DRA' || has(self.deviceClassName)"
                     message: "deviceClassName is required when claim is DRA"

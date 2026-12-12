@@ -354,6 +354,11 @@ class Composer:
             if nvlink_pools:
                 components = stacks.civo.with_nvlink_disabled(components, nvlink_pools)
 
+        # Which pools have local disk is per-cluster state the cluster
+        # composition projects into spec.localDisk.
+        if self.xr.spec.localDisk and self.xr.spec.localDisk.pools:
+            components += stacks.localdisk.components([p.name for p in self.xr.spec.localDisk.pools])
+
         rendered = self.compose_components(components)
         rendered += self.compose_gateway()
         rendered += self.compose_gateway_pki()
