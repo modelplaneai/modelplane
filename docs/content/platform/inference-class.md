@@ -78,14 +78,14 @@ spec:
         type: nvidia-b300
         count: 8
       # Give the instance store to Modelplane's local disk driver.
-      localDisk: {}  # Supports localDisk.localSSDCount on GKE only
+      localDisk: {}
   devices:
   - name: gpu
     # ...
-  # Pure scheduling hint. Any name; Modelplane never reads it.
+  # A scheduling hint only. Modelplane never reads the driver name.
   - name: nvme
     claim: Synthetic
-    driver: cooldisks.acme.org
+    driver: nvme.example.org
     capacity:
       size: { value: "24Ti" }
 ```

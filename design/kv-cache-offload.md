@@ -121,7 +121,7 @@ group.
 | Managed provider | Disk setup |
 | --- | --- |
 | EKS | Leave the EC2 instance store raw. The driver's default filter matches `Amazon EC2 NVMe Instance Storage`. [Driver disk selection][disk-selection] |
-| GKE | Configure raw block Local SSD on the pool. The driver's default filter has no Google disk model. Verify device discovery on the supported node images and machine types, then configure the filter to select only the Local SSDs. [GKE Local SSD][gke-disks], [driver disk selection][disk-selection] |
+| GKE | Configure raw block Local SSD on the pool. The driver's default filter has no Google disk model, so Modelplane configures it to select the Local SSD models `nvme_card0` to `nvme_card31`. GCE persistent disks report `nvme_card-pd`, so the boot disk stays out. [GKE Local SSD][gke-disks], [driver disk selection][disk-selection] |
 | AKS | Use VM sizes with raw local NVMe. The default filter matches `Microsoft NVMe Direct Disk` and `Microsoft NVMe Direct Disk v2`. [Driver disk selection][disk-selection] |
 
 EKS and GKE run an extra driver and give it raw NVMe instead of assigning those
