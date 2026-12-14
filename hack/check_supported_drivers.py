@@ -27,7 +27,7 @@ import ast
 import pathlib
 import sys
 
-from function import stacks  # ty: ignore[unresolved-import]  # compose-serving-stack, installed in the check's venv.
+from function import stacks  # ty: ignore[import-not-found]  # compose-serving-stack, installed in the check's venv.
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 MIRROR = REPO / "functions" / "compose-inference-cluster" / "function" / "fn.py"
