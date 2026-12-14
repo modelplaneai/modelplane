@@ -34,8 +34,7 @@ engines:
         containers:
         - name: engine
           args:
-          - --dp-size=8
-          - --enable-dp-attention
+          - --attn-dp-size=8
 ```
 
 ## Background
@@ -128,8 +127,9 @@ rank. An engine that ignores the header balances ranks itself, as it does today.
 An engine sets `dataParallel.ranks` to the number of DP ranks its HTTP server
 addresses. That's the one fact routing needs. The engine's flags set its layout
 as they do today. Modelplane doesn't inject parallelism into an engine, as the
-[unopinionated deployments design](./unopinionated-deployments.md) decided. An engine without `dataParallel` routes to the
-pod and leaves the rank to the engine, as today.
+[unopinionated deployments design](./unopinionated-deployments.md) decided. An
+engine without `dataParallel` routes to the pod and leaves the rank to the
+engine, as today.
 
 The count is the same however the engine spreads its ranks over pods. An
 engine on one node sets the ranks on that node. An engine across nodes whose
@@ -142,11 +142,16 @@ behind one server, and the API rejects a larger count rather than route to the
 pod without saying so. `dataParallel` is a struct so that it can grow: placing
 HTTP servers on more pods than the leader would add a field beside `ranks`.
 
-In every layout above, `ranks` equals the engine's DP size flag, SGLang's
-`--dp-size` or vLLM's `--data-parallel-size`. When the engine's arguments set
-that flag in the Standalone or Leader member's arguments, as `--dp-size=8` or
-`--dp-size 8`, the API rejects a `ranks` that differs. The flag can also come from a
-config file or a shell command, and there the count stays the one source.
+In every layout above, `ranks` equals the ranks the engine's flags set. For
+vLLM that's `--data-parallel-size`, or `-dp`. For SGLang it's `--dp-size` times
+`--attn-dp-size`, also spelled `--data-parallel-size` and
+`--attention-data-parallel-size`. SGLang v0.5.23 deprecates the older
+`--dp-size=N --enable-dp-attention` for `--attn-dp-size=N`, and both give `N`.
+When the Standalone or Leader member's arguments set these flags, as
+`--attn-dp-size=8` or `--attn-dp-size 8`, the API rejects a `ranks` that
+differs. It matches whole flag names, so `--data-parallel-size-local` doesn't
+count. The flags can also come from a config file or a shell command, and there
+the count stays the one source.
 
 This deployment serves GLM-5.3 with eight DP ranks on one node:
 
@@ -188,8 +193,7 @@ spec:
                 - --served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)
                 - --quantization=modelopt_fp4
                 - --tp-size=8
-                - --dp-size=8
-                - --enable-dp-attention
+                - --attn-dp-size=8
                 - --enable-metrics
                 - --host=0.0.0.0
                 - --port=8000
@@ -197,7 +201,7 @@ spec:
 
 Across two nodes the engine sets `ranks: 16` and adds a Worker member with
 `worker.nodes: 1`. Both members pass SGLang's flags for a two-node launch:
-`--tp-size=16`, `--dp-size=16`, `--nnodes=2`, `--dist-init-addr` with the
+`--tp-size=16`, `--attn-dp-size=16`, `--nnodes=2`, `--dist-init-addr` with the
 leader's address, and `--node-rank=$(MODELPLANE_RANK)`. A vLLM engine on two
 nodes runs its leader and a headless worker as the unopinionated deployments
 design shows, and sets `ranks: 16` because its leader's server addresses all 16
@@ -229,9 +233,8 @@ conversation stays on its home rank while the rank has room, and #693's off
 switch covers ranks.
 
 Rank routing needs [llm-d's picker v1.1.0](https://github.com/llm-d/llm-d-router/blob/d18aa23a/docs/data-parallel-ranks.md)
-or later. Modelplane runs v0.9.0 today, and the upgrade comes first, as its own
-change. It changes every default picker, not only those with DP, and
-Modelplane rechecks the prefix-cache settings tuned for v0.9.0. A user-written
+or later, which Modelplane's default picker runs since
+[#728](https://github.com/modelplaneai/modelplane/pull/728). A user-written
 picker older than v1.1.0 ignores rank routing.
 
 llm-d reads the ranks behind a pod's server from the pod annotation
@@ -275,16 +278,17 @@ compares its engine and layout with and without `dataParallel`, where the engine
 balances its own ranks. For SGLang on one node, that baseline serves 64% of
 prompt tokens from cache. With the scorers alone, a run passes when its cached
 share is higher than its baseline's, and throughput and median and p99 time to
-first token are no worse. The p99 shows a busy rank holding the others back. If it fails, rank routing releases with the rendezvous strategy
-instead. With the rendezvous strategy, a run passes when at least 90% of prompt
-tokens come from cache, with the same bar on throughput and time to first
-token. The recipes set `--enable-cache-report`, which makes SGLang report
+first token are no worse. The p99 shows a busy rank holding the others back.
+If a run fails, rank routing releases with the rendezvous strategy instead.
+With the rendezvous strategy, a run passes when at least 90% of prompt tokens
+come from cache, with the same bar on throughput and time to first token. The recipes set `--enable-cache-report`, which makes SGLang report
 cached tokens.
 
 A deployment that writes its own picker, with `serving.router: EndpointPicker`,
-gets the annotation, and its own picker configuration sets the load source. Prefill and decode engines need a user-written picker today, so
-this is how they use rank routing, with llm-d's routing sidecar at v1.1.0 or
-later to pass the prefill rank.
+gets the annotation, and its own picker configuration sets the load source.
+Prefill and decode engines need a user-written picker today, so this is how
+they use rank routing, with llm-d's routing sidecar at v1.1.0 or later to pass
+the prefill rank.
 
 ### Limits
 
@@ -299,12 +303,11 @@ later to pass the prefill rank.
 - The picker sees every engine's copies times its ranks as endpoints, up to 8
   engines times 64 copies times 64 ranks in a replica, and keeps a prefix index
   for each.
-- Until llm-d releases the rendezvous strategy, the two pickers can split a conversation
-  across two ranks. The acceptance runs bound the cost.
+- Until llm-d releases the rendezvous strategy, the two pickers can split a
+  conversation across two ranks. The acceptance runs bound the cost.
 - A `ranks` that doesn't match a DP size set outside the engine's arguments
-  isn't detected. A count above
-  the engine's sends requests to ranks the engine rejects, and a count below it
-  leaves ranks idle.
+  isn't detected. A count above the engine's sends requests to ranks the engine
+  rejects, and a count below it leaves ranks idle.
 - An engine without `dataParallel` passes a client's `X-Data-Parallel-Rank` to
   the engine, as it does today.
 
@@ -378,7 +381,7 @@ deployment can use both.
 ### Read the engine's flags
 
 Modelplane already reads the KV block size from `--block-size` or
-`--page-size`. It could read `--dp-size` the same way. The count can also come
+`--page-size`. It could read the DP size flags the same way. The count can also come
 from a config file or a shell command. Each miss loses rank
 routing without an error. A declared count makes rank routing a choice the
 deployment shows, and Modelplane checks it against the flag where it finds one.
