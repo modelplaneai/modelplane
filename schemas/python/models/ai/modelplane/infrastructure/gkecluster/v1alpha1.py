@@ -98,6 +98,10 @@ class NodePool(BaseModel):
     """
     GPU configuration. Required when role is GPU.
     """
+    localSSDCount: conint(ge=0) | None = None
+    """
+    Attach this many Local SSDs as raw block devices, for the serving stack's local disk driver. 0 attaches the machine type's bundled Local SSDs, on machine types that come with them, such as A3, A4 and G2. Omit for no raw block Local SSD. GKE can't change it on an existing node pool.
+    """
     machineType: constr(min_length=1, max_length=63)
     """
     GCE machine type (e.g. e2-standard-4, a2-highgpu-8g, g2-standard-48).

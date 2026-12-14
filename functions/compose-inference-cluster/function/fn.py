@@ -317,6 +317,21 @@ def _relay(observed: fnv1.Resource | None, typ: str, *, after: resource.Conditio
     return resource.Condition(typ=typ, status="False", reason=CONDITION_REASON_PROVISIONING)
 
 
+def _has_local_disk(cls: iclv1alpha1.InferenceClass, source: Cloud) -> bool:
+    """Whether a class sets provisioning.<provider>.localDisk for the cluster's cloud.
+
+    Only EKS, GKE and AKS have the field. EKS and AKS leave instance store
+    NVMe raw, and GKE pools ask for raw block Local SSD, so the serving
+    stack's local CSI driver finds the disks. Existing never has local disk
+    here: its operator supplies the modelplane-local StorageClass.
+    """
+    prov = cls.spec.provisioning
+    if prov is None:
+        return False
+    block = {CLUSTER_SOURCE_EKS: prov.eks, CLUSTER_SOURCE_GKE: prov.gke, CLUSTER_SOURCE_AKS: prov.aks}.get(source)
+    return block is not None and block.localDisk is not None
+
+
 def _gateway_hostname(cluster_name: str) -> str:
     """The internal name an InferenceGateway addresses this cluster's gateway by.
 
@@ -406,7 +421,7 @@ class Composer:
         self.compose_input_usages()
 
         source = cluster.source
-        if not self.check_devices_supported(source):
+        if not self.check_devices_supported(source) or not self.check_local_disk_fixed_size(source):
             return
 
         if source == CLUSTER_SOURCE_GKE:
@@ -882,6 +897,40 @@ class Composer:
         self.fail(CONDITION_REASON_UNSUPPORTED_DEVICES, msg)
         return False
 
+    def check_local_disk_fixed_size(self, source: Cloud) -> bool:
+        """Gate on a local disk pool that isn't fixed-size.
+
+        A pool whose class sets provisioning localDisk must set nodeCount,
+        minNodeCount and maxNodeCount to one value. The cluster autoscaler
+        can't yet tell whether a new node would fit a local disk volume (see
+        design/kv-cache-offload.md). Like check_devices_supported, gating is
+        a fatal result, with InvalidNodePool.
+        """
+        offending = [
+            f"node pool {p.name} has local disk, so it must set nodeCount, minNodeCount and maxNodeCount to one value"
+            for p in self.xr.spec.nodePools or []
+            if _has_local_disk(self.classes[p.className], source)
+            and (p.minNodeCount is None or p.nodeCount != p.minNodeCount or p.minNodeCount != p.maxNodeCount)
+        ]
+        if not offending:
+            return True
+        self.fail(CONDITION_REASON_INVALID_NODE_POOL, "; ".join(offending))
+        return False
+
+    def local_disk(self, cloud: Cloud) -> ssv1alpha1.LocalDisk | None:
+        """The pools whose class sets provisioning localDisk, for the serving stack.
+
+        None when no pool has local disk, so the stack installs no driver.
+        """
+        pools = [
+            ssv1alpha1.PoolModel(name=pool.name)
+            for pool in self.xr.spec.nodePools or []
+            if _has_local_disk(self.classes[pool.className], cloud)
+        ]
+        if not pools:
+            return None
+        return ssv1alpha1.LocalDisk(pools=pools)
+
     def fail(self, reason: str, msg: str) -> None:
         """Stop composing the cluster, reporting why on its Accepted condition.
 
@@ -1292,7 +1341,8 @@ class Composer:
         no class claims a device - so the stack filters its tagged device
         stacks to the drivers the classes claim. gpu carries per-pool
         driver configuration the component list can't know at build time
-        (see civo_nvlink_disabled_pools).
+        (see civo_nvlink_disabled_pools). spec.localDisk lists the pools
+        with local disk (see local_disk).
         """
         # The gateway's name and the CAs it should accept client certificates
         # from. The name is Modelplane's own, derived from this cluster's name;
@@ -1313,6 +1363,9 @@ class Composer:
         )
         if gpu is not None:
             spec.gpu = gpu
+        local_disk = self.local_disk(cloud)
+        if local_disk is not None:
+            spec.localDisk = local_disk
         resource.update(
             self.rsp.desired.resources[BACKEND_RESOURCE_KEY],
             ssv1alpha1.ServingStack(
@@ -1531,6 +1584,11 @@ class Composer:
                 minNodeCount=pool.minNodeCount,
                 maxNodeCount=pool.maxNodeCount,
             )
+            # Only set localSSDCount for local disk pools, so other pools'
+            # GKECluster spec stays as it was. Omitted, the count is 0: the
+            # machine type's bundled Local SSDs.
+            if prov.localDisk is not None:
+                node_pool.localSSDCount = prov.localDisk.localSSDCount or 0
             if prov.accelerator:
                 node_pool.gpu = gkev1alpha1.Gpu(
                     acceleratorType=prov.accelerator.type,

@@ -481,6 +481,14 @@ class Composer:
                     _LABEL_POOL: pool.name,
                 }
 
+            # GKE attaches the Local SSDs as raw block devices, which the
+            # serving stack's local disk driver stripes into one volume
+            # group. A zero count asks for the machine type's bundled ones.
+            if pool.localSSDCount is not None:
+                node_config.localNvmeSsdBlockConfig = nodepoolv1beta1.LocalNvmeSsdBlockConfig(
+                    localSsdCount=pool.localSSDCount
+                )
+
             if pool.reservation:
                 name = pool.reservation.name
                 if pool.reservation.project:

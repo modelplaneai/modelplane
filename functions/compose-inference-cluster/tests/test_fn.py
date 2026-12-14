@@ -10999,3 +10999,260 @@ def test_existing_never_gates() -> None:
     )
     assert composer.check_devices_supported("Existing") is True
     assert list(composer.rsp.conditions) == []
+
+
+@dataclasses.dataclass
+class LocalDiskCase:
+    """A test case for the local disk gate and the pools it projects."""
+
+    name: str
+    reason: str
+    source: fn.Cloud
+    provisioning: dict | None
+    node_count: int
+    min_node_count: int | None
+    max_node_count: int | None
+    devices: list[dict]
+    # The gate's rejection reason and message, or None, then the pools
+    # projected to the serving stack when the gate accepts.
+    want: tuple[tuple[str, str] | None, fn.ssv1alpha1.LocalDisk | None]
+
+
+def _pool_composer(
+    *,
+    source: fn.Cloud,
+    devices: list[dict],
+    provisioning: dict | None,
+    node_count: int,
+    min_node_count: int | None,
+    max_node_count: int | None,
+) -> fn.Composer:
+    """A Composer for a test-cluster of the given source with one pool, gpu-pool, whose class declares devices."""
+    cluster = v1alpha1.Cluster(source=source)
+    pools = [
+        v1alpha1.NodePool(
+            name="gpu-pool",
+            className="b300",
+            nodeCount=node_count,
+            minNodeCount=min_node_count,
+            maxNodeCount=max_node_count,
+        )
+    ]
+    req = fnv1.RunFunctionRequest(
+        observed=fnv1.State(composite=_inference_cluster(cluster=cluster, node_pools=pools)),
+    )
+    composer = fn.Composer(req, fnv1.RunFunctionResponse())
+    spec: dict = {"devices": devices}
+    if provisioning is not None:
+        spec["provisioning"] = provisioning
+    composer.classes["b300"] = fn.iclv1alpha1.InferenceClass.model_validate(
+        {
+            "apiVersion": "modelplane.ai/v1alpha1",
+            "kind": "InferenceClass",
+            "metadata": {"name": "b300"},
+            "spec": spec,
+        }
+    )
+    return composer
+
+
+def _gpu_device() -> dict:
+    """An InferenceClass's DRA GPU device."""
+    return {"name": "gpu", "claim": "DRA", "driver": "gpu.nvidia.com", "deviceClassName": "gpu.nvidia.com"}
+
+
+def _disk_device(*, driver: str) -> dict:
+    """An InferenceClass's synthetic local disk device, a scheduling hint with any driver name."""
+    return {
+        "name": "nvme",
+        "claim": "Synthetic",
+        "driver": driver,
+        "capacity": {"size": {"value": "24Ti"}},
+    }
+
+
+def _eks_local_disk() -> dict:
+    """An EKS class's provisioning that sets localDisk."""
+    return {"provider": "EKS", "eks": {"instanceType": "p6-b300.48xlarge", "localDisk": {}}}
+
+
+_INVALID_NODE_POOL = (
+    "InvalidNodePool",
+    "node pool gpu-pool has local disk, so it must set nodeCount, minNodeCount and maxNodeCount to one value",
+)
+
+LOCAL_DISK_CASES = [
+    LocalDiskCase(
+        name="EksPool",
+        reason="A fixed-size EKS pool whose class sets eks.localDisk is projected, whatever its disk device's driver name.",
+        source="EKS",
+        provisioning=_eks_local_disk(),
+        node_count=2,
+        min_node_count=2,
+        max_node_count=2,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(None, fn.ssv1alpha1.LocalDisk(pools=[fn.ssv1alpha1.PoolModel(name="gpu-pool")])),
+    ),
+    LocalDiskCase(
+        name="AksPool",
+        reason="A fixed-size AKS pool whose class sets aks.localDisk is projected to the serving stack.",
+        source="AKS",
+        provisioning={"provider": "AKS", "aks": {"vmSize": "Standard_ND96isr_H100_v5", "localDisk": {}}},
+        node_count=2,
+        min_node_count=2,
+        max_node_count=2,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(None, fn.ssv1alpha1.LocalDisk(pools=[fn.ssv1alpha1.PoolModel(name="gpu-pool")])),
+    ),
+    LocalDiskCase(
+        name="GkePool",
+        reason="A fixed-size GKE pool whose class sets gke.localDisk is projected to the serving stack.",
+        source="GKE",
+        provisioning={"provider": "GKE", "gke": {"machineType": "a3-highgpu-8g", "localDisk": {}}},
+        node_count=2,
+        min_node_count=2,
+        max_node_count=2,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(None, fn.ssv1alpha1.LocalDisk(pools=[fn.ssv1alpha1.PoolModel(name="gpu-pool")])),
+    ),
+    LocalDiskCase(
+        name="LocalDiskWithoutDevice",
+        reason="The disk device is only a scheduling hint, so a class without one still gets local disk.",
+        source="EKS",
+        provisioning=_eks_local_disk(),
+        node_count=2,
+        min_node_count=2,
+        max_node_count=2,
+        devices=[_gpu_device()],
+        want=(None, fn.ssv1alpha1.LocalDisk(pools=[fn.ssv1alpha1.PoolModel(name="gpu-pool")])),
+    ),
+    LocalDiskCase(
+        name="DeviceWithoutLocalDisk",
+        reason="A class with a disk device but no localDisk gets no local disk driver, and its pools can autoscale.",
+        source="EKS",
+        provisioning={"provider": "EKS", "eks": {"instanceType": "p6-b300.48xlarge"}},
+        node_count=0,
+        min_node_count=0,
+        max_node_count=4,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(None, None),
+    ),
+    LocalDiskCase(
+        name="AutoscalingPool",
+        reason="A local disk pool can't autoscale until the autoscaler can tell whether a new node fits a volume.",
+        source="EKS",
+        provisioning=_eks_local_disk(),
+        node_count=0,
+        min_node_count=0,
+        max_node_count=4,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(_INVALID_NODE_POOL, None),
+    ),
+    LocalDiskCase(
+        name="UnsetNodeCounts",
+        reason="A local disk pool without node counts gets the provider's autoscaling defaults, so it's rejected.",
+        source="EKS",
+        provisioning=_eks_local_disk(),
+        node_count=1,
+        min_node_count=None,
+        max_node_count=None,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(_INVALID_NODE_POOL, None),
+    ),
+    LocalDiskCase(
+        name="NodeCountDiffers",
+        reason="A local disk pool whose nodeCount differs from its equal min and max counts isn't fixed-size, so it's rejected.",
+        source="EKS",
+        provisioning=_eks_local_disk(),
+        node_count=1,
+        min_node_count=4,
+        max_node_count=4,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(_INVALID_NODE_POOL, None),
+    ),
+    LocalDiskCase(
+        name="ExistingCluster",
+        reason="An existing cluster's operator supplies the StorageClass and sizes its pools, so nothing gates or installs.",
+        source="Existing",
+        provisioning=_eks_local_disk(),
+        node_count=0,
+        min_node_count=0,
+        max_node_count=4,
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        want=(None, None),
+    ),
+]
+
+
+@pytest.mark.parametrize("case", LOCAL_DISK_CASES, ids=lambda case: case.name)
+def test_local_disk(case: LocalDiskCase) -> None:
+    """Pools run through the device and node count gates, and those that pass are projected to the serving stack."""
+    composer = _pool_composer(
+        source=case.source,
+        devices=case.devices,
+        provisioning=case.provisioning,
+        node_count=case.node_count,
+        min_node_count=case.min_node_count,
+        max_node_count=case.max_node_count,
+    )
+    accepted = composer.check_devices_supported(case.source) and composer.check_local_disk_fixed_size(case.source)
+    rejection = None if accepted else (composer.rsp.conditions[0].reason, composer.rsp.conditions[0].message)
+    local_disk = composer.local_disk(case.source) if accepted else None
+    assert (rejection, local_disk) == case.want, case.reason
+
+
+@dataclasses.dataclass
+class GkeLocalSSDCase:
+    """A test case for the Local SSD count a GKE pool's GKECluster entry gets."""
+
+    name: str
+    reason: str
+    gke: dict
+    # The pool's localSSDCount in the GKECluster spec, or None when it's unset.
+    want: int | None
+
+
+GKE_LOCAL_SSD_CASES = [
+    GkeLocalSSDCase(
+        name="Bundled",
+        reason="A class with an empty gke.localDisk asks for the machine type's bundled Local SSDs.",
+        gke={
+            "machineType": "a3-highgpu-8g",
+            "localDisk": {},
+            "accelerator": {"type": "nvidia-h100-80gb", "count": 8},
+        },
+        want=0,
+    ),
+    GkeLocalSSDCase(
+        name="Count",
+        reason="A class with gke.localDisk.localSSDCount asks for that many Local SSDs.",
+        gke={
+            "machineType": "a2-highgpu-1g",
+            "localDisk": {"localSSDCount": 4},
+            "accelerator": {"type": "nvidia-tesla-a100", "count": 1},
+        },
+        want=4,
+    ),
+    GkeLocalSSDCase(
+        name="DeviceWithoutLocalDisk",
+        reason="A class with a disk device but no gke.localDisk leaves the pool's localSSDCount unset.",
+        gke={"machineType": "a3-highgpu-8g", "accelerator": {"type": "nvidia-h100-80gb", "count": 8}},
+        want=None,
+    ),
+]
+
+
+@pytest.mark.parametrize("case", GKE_LOCAL_SSD_CASES, ids=lambda case: case.name)
+def test_gke_local_ssd(case: GkeLocalSSDCase) -> None:
+    """A GKE local disk pool asks the GKECluster for raw block Local SSD."""
+    composer = _pool_composer(
+        source="GKE",
+        devices=[_gpu_device(), _disk_device(driver="cooldisks.acme.org")],
+        provisioning={"provider": "GKE", "gke": case.gke},
+        node_count=2,
+        min_node_count=2,
+        max_node_count=2,
+    )
+    assert composer.compose_gke_cluster(v1alpha1.Gke(region="us-central1")), case.reason
+    pool = json_format.MessageToDict(composer.rsp.desired.resources["gke-cluster"].resource)["spec"]["nodePools"][0]
+    assert pool.get("localSSDCount") == case.want, case.reason

@@ -180,6 +180,35 @@ spec:
                             of single-H100 nodes on Civo: a lone H100 SXM
                             has NVLink links but no peer, so link bring-up
                             fails and the driver never becomes ready.
+              localDisk:
+                type: object
+                description: >-
+                  Node-local disk for volumes, projected by the cluster
+                  composition from the node pools whose InferenceClass sets
+                  provisioning localDisk. When it lists pools, the stack
+                  installs a local CSI driver on them and publishes the
+                  modelplane-local StorageClass.
+                properties:
+                  pools:
+                    type: array
+                    description: >-
+                      Node pools with local disk, keyed by the pool name the
+                      cluster composition labels the pool's nodes with
+                      (modelplane.ai/pool).
+                    maxItems: 32
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys:
+                    - name
+                    items:
+                      type: object
+                      required:
+                      - name
+                      properties:
+                        name:
+                          type: string
+                          description: Name of the node pool.
+                          minLength: 1
+                          maxLength: 40
               gateway:
                 type: object
                 description: >-

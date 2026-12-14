@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, conint, constr
 
@@ -104,6 +104,10 @@ class Aks(BaseModel):
     GPU accelerator to attach when provisioning the node pool. Provisioning input only: the scheduler matches against spec.devices, not this block. Set this when and only when a device claims a DRA driver other than dra.cpu; the API rejects a mismatch. Omitted, Modelplane provisions a CPU pool: a standard node image, the modelplane.ai/cpu label and taint, and no GPU stack.
     """
     diskSizeGb: conint(ge=10) | None = 100
+    localDisk: dict[str, Any] | None = None
+    """
+    Give the VM's local NVMe disks to Modelplane's local disk driver. The pool must be fixed-size.
+    """
     vmSize: constr(min_length=1)
     """
     Azure VM size (e.g. Standard_NC24ads_A100_v4, Standard_ND96isr_H100_v5). The VM size determines the GPU model and count, if any. The accelerator block below doesn't change the hardware, but whether it's set decides whether the pool is provisioned as a GPU or a CPU pool.
@@ -166,6 +170,10 @@ class Eks(BaseModel):
     """
     EC2 instance type (e.g. g6.xlarge, p4d.24xlarge). The instance family determines the GPU model, if any. The accelerator block below doesn't change the hardware, but whether it's set decides whether the group is provisioned as a GPU or a CPU pool.
     """
+    localDisk: dict[str, Any] | None = None
+    """
+    Give the instance store NVMe disks to Modelplane's local disk driver. The node group must be fixed-size.
+    """
 
 
 class AcceleratorModel3(BaseModel):
@@ -176,12 +184,23 @@ class AcceleratorModel3(BaseModel):
     """
 
 
+class LocalDisk(BaseModel):
+    localSSDCount: conint(ge=0) | None = None
+    """
+    Local SSDs to attach. Omitted or 0 attaches the machine type's bundled Local SSDs, which only machine types such as A3, A4 and G2 have.
+    """
+
+
 class Gke(BaseModel):
     accelerator: AcceleratorModel3 | None = None
     """
     GPU accelerator to attach when provisioning the node pool. Provisioning input only: the scheduler matches against spec.devices, not this block, so count here is the GCP machine's GPU count and need not be restated in devices. Set this when and only when a device claims a DRA driver other than dra.cpu; the API rejects a mismatch. Omitted, Modelplane provisions a CPU pool: a standard node image, the modelplane.ai/cpu label and taint, and no GPU stack.
     """
     diskSizeGb: conint(ge=10) | None = 100
+    localDisk: LocalDisk | None = None
+    """
+    Give the pool's Local SSDs to Modelplane's local disk driver. GKE attaches them as raw block devices. The pool must be fixed-size, and GKE can't change this on an existing node pool, so a change needs a new pool.
+    """
     machineType: constr(min_length=1)
 
 

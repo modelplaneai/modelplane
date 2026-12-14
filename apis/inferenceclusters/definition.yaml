@@ -627,7 +627,10 @@ spec:
                       type: integer
                       description: >-
                         Maximum node count for autoscaling. Omit for
-                        fixed-size pools.
+                        fixed-size pools, except a pool whose class sets
+                        provisioning localDisk, which must set
+                        nodeCount, minNodeCount and maxNodeCount to one
+                        value.
                       minimum: 1
                     zones:
                       type: array

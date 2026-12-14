@@ -23,7 +23,7 @@ stack's own file. See design/serving-stack-generation.md.
 
 from typing import Any
 
-from function.stacks import common, components, dynamo, metrics, standard
+from function.stacks import common, components, dynamo, localdisk, metrics, standard
 from function.stacks.clouds import civo, coreweave, existing, nebius, upcloud, vultr
 from function.stacks.clouds.generated.aicr import aks, eks, gke
 from function.stacks.components import Chart, Cloud, Component, Manifests, Stack
@@ -39,6 +39,7 @@ __all__ = [
     "clouds",
     "components",
     "join",
+    "localdisk",
     "metrics",
     "stacks",
     "supported_drivers",

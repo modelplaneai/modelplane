@@ -242,11 +242,22 @@ def _nodepool_system(*, cred_kind: str, cred_name: str, ready: fnv1.Ready) -> fn
 
 
 def _nodepool_gpu(
-    *, cred_kind: str, cred_name: str, reservation_affinity: dict | None, ready: fnv1.Ready
+    *,
+    cred_kind: str,
+    cred_name: str,
+    reservation_affinity: dict | None,
+    local_ssd_count: int | None,
+    machine_type: str,
+    accelerator: str,
+    ready: fnv1.Ready,
 ) -> fnv1.Resource:
-    """The composed NodePool for the XR's gpu-pool, consuming a reservation unless reservation_affinity is None."""
+    """The composed NodePool for the XR's gpu-pool, with 8 accelerators.
+
+    It consumes a reservation unless reservation_affinity is None, and attaches
+    local_ssd_count Local SSDs as raw block devices unless it's None.
+    """
     node_config: dict = {
-        "machineType": "a2-highgpu-8g",
+        "machineType": machine_type,
         "diskSizeGb": 100,
         "imageType": "COS_CONTAINERD",
         "oauthScopes": [
@@ -254,7 +265,7 @@ def _nodepool_gpu(
         ],
         "guestAccelerator": [
             {
-                "type": "nvidia-tesla-a100",
+                "type": accelerator,
                 "count": 8,
                 "gpuDriverInstallationConfig": {
                     "gpuDriverVersion": "DEFAULT",
@@ -262,7 +273,7 @@ def _nodepool_gpu(
             },
         ],
         "labels": {
-            "modelplane.ai/gpu": "nvidia-tesla-a100",
+            "modelplane.ai/gpu": accelerator,
             "modelplane.ai/pool": "gpu-pool",
             "cloud.google.com/gke-nvidia-gpu-dra-driver": "true",
         },
@@ -274,6 +285,8 @@ def _nodepool_gpu(
             },
         ],
     }
+    if local_ssd_count is not None:
+        node_config["localNvmeSsdBlockConfig"] = {"localSsdCount": local_ssd_count}
     if reservation_affinity is not None:
         node_config["reservationAffinity"] = reservation_affinity
     return fnv1.Resource(
@@ -622,6 +635,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -712,6 +728,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity={
@@ -719,6 +738,192 @@ COMPOSE_CASES = [
                             "key": "compute.googleapis.com/reservation-name",
                             "values": ["a100-calendar"],
                         },
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "service-account": _service_account(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "service-account-key": _service_account_key(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "provider-config-kubernetes": _provider_config(api_version="kubernetes.m.crossplane.io/v1alpha1"),
+                    "provider-config-helm": _provider_config(api_version="helm.m.crossplane.io/v1beta1"),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="2 of 9 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+            ],
+            requirements=fnv1.Requirements(
+                resources={
+                    "gcp-provider-config": fnv1.ResourceSelector(
+                        api_version="gcp.m.upbound.io/v1beta1",
+                        kind="ClusterProviderConfig",
+                        match_name="default",
+                    ),
+                },
+            ),
+        ),
+    ),
+    Case(
+        name="LocalSSDCount",
+        reason="A pool with localSSDCount attaches that many Local SSDs as raw block devices.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    credentials=None,
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="gpu-pool",
+                            role="GPU",
+                            machineType="a2-highgpu-8g",
+                            localSSDCount=2,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-tesla-a100", acceleratorCount=8),
+                        ),
+                    ],
+                ),
+            ),
+            required_resources={
+                "gcp-provider-config": fnv1.Resources(
+                    items=[_gcp_provider_config(kind="ClusterProviderConfig", name="default", namespace=None)],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(node_pools=[{"name": "gpu-pool", "state": "Provisioning"}]),
+                resources={
+                    "network": _network(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "projectservice-filestore": _projectservice_filestore(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "subnet": _subnet(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster": _cluster(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "nodepool-system": _nodepool_system(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=2,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        reservation_affinity=None,
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "service-account": _service_account(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "service-account-key": _service_account_key(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "provider-config-kubernetes": _provider_config(api_version="kubernetes.m.crossplane.io/v1alpha1"),
+                    "provider-config-helm": _provider_config(api_version="helm.m.crossplane.io/v1beta1"),
+                },
+            ),
+            context=structpb.Struct(),
+            conditions=[
+                fnv1.Condition(
+                    type="ClusterReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Provisioning",
+                    message="2 of 9 resources ready",
+                ),
+                fnv1.Condition(
+                    type="NodePoolsReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="Waiting for ClusterReady",
+                ),
+            ],
+            requirements=fnv1.Requirements(
+                resources={
+                    "gcp-provider-config": fnv1.ResourceSelector(
+                        api_version="gcp.m.upbound.io/v1beta1",
+                        kind="ClusterProviderConfig",
+                        match_name="default",
+                    ),
+                },
+            ),
+        ),
+    ),
+    Case(
+        name="LocalSSDCountZero",
+        reason="A pool with localSSDCount 0 attaches the machine type's bundled Local SSDs as raw block devices.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_xr(
+                    credentials=None,
+                    node_pools=[
+                        v1alpha1.NodePool(
+                            name="gpu-pool",
+                            role="GPU",
+                            machineType="a3-highgpu-8g",
+                            localSSDCount=0,
+                            gpu=v1alpha1.Gpu(acceleratorType="nvidia-h100-80gb", acceleratorCount=8),
+                        ),
+                    ],
+                ),
+            ),
+            required_resources={
+                "gcp-provider-config": fnv1.Resources(
+                    items=[_gcp_provider_config(kind="ClusterProviderConfig", name="default", namespace=None)],
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_xr(node_pools=[{"name": "gpu-pool", "state": "Provisioning"}]),
+                resources={
+                    "network": _network(
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "projectservice-filestore": _projectservice_filestore(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "subnet": _subnet(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "cluster": _cluster(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "nodepool-system": _nodepool_system(
+                        cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=0,
+                        machine_type="a3-highgpu-8g",
+                        accelerator="nvidia-h100-80gb",
+                        cred_kind="ClusterProviderConfig",
+                        cred_name="default",
+                        reservation_affinity=None,
                         ready=fnv1.READY_UNSPECIFIED,
                     ),
                     "service-account": _service_account(
@@ -806,6 +1011,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity={
@@ -1043,6 +1251,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -1146,6 +1357,9 @@ COMPOSE_CASES = [
                         cred_kind="ProviderConfig", cred_name="my-gcp-account", ready=fnv1.READY_UNSPECIFIED
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ProviderConfig",
                         cred_name="my-gcp-account",
                         reservation_affinity=None,
@@ -1247,6 +1461,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -1340,6 +1557,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -1442,6 +1662,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -1539,6 +1762,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,
@@ -1635,6 +1861,9 @@ COMPOSE_CASES = [
                         cred_kind="ClusterProviderConfig", cred_name="default", ready=fnv1.READY_TRUE
                     ),
                     "nodepool-gpu-pool": _nodepool_gpu(
+                        local_ssd_count=None,
+                        machine_type="a2-highgpu-8g",
+                        accelerator="nvidia-tesla-a100",
                         cred_kind="ClusterProviderConfig",
                         cred_name="default",
                         reservation_affinity=None,

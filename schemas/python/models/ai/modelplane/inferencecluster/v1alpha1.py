@@ -310,7 +310,7 @@ class NodePool(BaseModel):
     """
     maxNodeCount: conint(ge=1) | None = None
     """
-    Maximum node count for autoscaling. Omit for fixed-size pools.
+    Maximum node count for autoscaling. Omit for fixed-size pools, except a pool whose class sets provisioning localDisk, which must set nodeCount, minNodeCount and maxNodeCount to one value.
     """
     minNodeCount: conint(ge=0) | None = None
     name: constr(pattern=r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', max_length=40)
