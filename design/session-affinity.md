@@ -51,11 +51,10 @@ Modelplane routes a request in two hops. The fleet gateway picks a
 `ModelEndpoint`, which is one replica of a deployment, by weight and priority.
 Inside the replica's cluster, the replica's endpoint picker picks an engine pod
 by prefix cache and queue depth. An engine with data-parallel (DP) attention
-holds a separate cache per rank, and [the DP routing
-design](https://github.com/modelplaneai/modelplane/pull/721) proposes making each rank a picker
-endpoint. The cache
-lives on one rank of one pod of one replica, so affinity has to hold at every
-hop.
+holds a separate cache per rank, and
+[the DP routing design](https://github.com/modelplaneai/modelplane/pull/721)
+proposes making each rank a picker endpoint. The cache is on one rank of one
+pod of one replica, so affinity has to hold at every hop.
 
 ### What breaks it today
 
@@ -109,23 +108,23 @@ flowchart LR
 ### One affinity key
 
 The fleet gateway resolves one key per request. The key is a SHA-256 digest of
-the request's start, its system prompt and first user message, together with
-its session ID when it has one and its caller. The session ID is the first of these headers
-that's present: `x-session-id`, then an agent harness's session header,
+the request's start, its system prompt and first user message, together with its
+session ID when it has one and its caller. The session ID is the first of these
+headers that's present: `x-session-id`, then an agent harness's session header,
 `x-claude-code-session-id`, `x-session-affinity`, or `session-id`.
 
 Each part of the key splits what the other groups. A harness sends its parent's
 session ID with each subagent's requests. Each subagent starts with its own
-messages and gets a key of its own. Conversations that start the
-same way get one key per session, so an evaluation that runs many sessions of
+messages and gets a key of its own. Conversations that start the same way get
+one key per session, so an evaluation that runs many sessions of
 one template spreads across endpoints. A harness that Modelplane doesn't know
 still gets a key per distinct start.
 
 The key changes when the conversation's start changes, such as after its
 harness compacts it, and the engine has no cache for the new start anyway. It
 also changes when a harness continues a conversation under a new session ID,
-as `claude --resume --fork-session` does, which costs one cache miss per fork. The
-digest covers the messages' content, not their encoding, with one rule for the
+as `claude --resume --fork-session` does, which costs one cache miss per fork.
+The digest covers the messages' content, not their encoding, with one rule for the
 Chat Completions and Messages APIs. The system prompt is the Messages API's
 top-level `system` field, or the Chat Completions `system` and `developer`
 messages. Each message contributes its text and other parts in order, without
@@ -137,15 +136,16 @@ the caller sent. The digest bounds the header's length. The gateway removes the
 header before it sends a request to a provider Modelplane doesn't run, as it
 removes `x-modelplane-caller` today. A request without messages, such as an
 embedding request, gets a key only when it has a session ID, from that ID and
-its caller. A request without messages or a session ID doesn't get a key. The pickers route it as they do today, and the
-fleet hop as the next section says. Identical single-turn
-requests, such as an evaluation that repeats one prompt, share a key and go to
-one replica, where each one after the first is a full cache hit.
+its caller. A request without messages or a session ID doesn't get a key. The
+pickers route it as they do today, and the fleet hop as the next section says.
+Identical single-turn requests, such as an evaluation that repeats one prompt,
+share a key and go to one replica, where each one after the first is a full
+cache hit.
 
-The caller is the identity the gateway already derives as
-`x-modelplane-caller`, or empty when a request has none. The gateway trusts it
-only behind `auth` or a fronting gateway that sets it. Elsewhere a client sets
-its own, and the caller doesn't separate probes. Prefix caching lets a request see, by its latency,
+The caller is the identity the gateway already derives as `x-modelplane-caller`,
+or empty when a request has none. The gateway trusts it only behind `auth` or a
+fronting gateway that sets it. Elsewhere a client sets its own, and the caller
+doesn't separate probes. Prefix caching lets a request see, by its latency,
 whether its engine stores a prefix. Without the caller in the key, affinity
 would send another caller's probe to the engine that stores a conversation's
 start every time. With it, callers who send identical prompts don't share a
@@ -160,8 +160,9 @@ each of its subagents can get a model of its own.
 ### The fleet hop
 
 For a hashing service, a `ModelService` with affinity whose endpoints share
-one priority in its spec, every gateway picks an endpoint by consistent hashing of the key over the service's endpoints. The hash is Maglev,
-Envoy's consistent hash. It's a function of the endpoint set and weights alone,
+one priority in its spec, every gateway picks an endpoint by consistent hashing
+of the key over the service's endpoints. The hash is Maglev, Envoy's consistent
+hash. It's a function of the endpoint set and weights alone,
 so gateways that see the same endpoints in service compute the same endpoint
 without talking to each other. Weight becomes a share of conversations rather
 than of requests, and a 90/10 canary sends one conversation in ten to the
@@ -194,8 +195,8 @@ ranks, and the alternatives cover spilling at the fleet.
 The gateway sends every conversation that shares a key to one replica, where
 its pods share the load. That happens with identical single-turn requests, and
 with an application whose requests open with the same system prompt and first
-message and have no session ID. Callers of such a service send a session ID, or the
-service sets `type: None`.
+message and have no session ID. Callers of such a service send a session ID, or
+the service sets `type: None`.
 
 Envoy's hashing picks the priority tier from the hash as well, and a retry
 doesn't step to the next tier. A tier gives way to the next only when the
@@ -204,8 +205,9 @@ only for a service whose endpoints share one priority. A service with several
 tiers keeps least-request at the fleet hop, which keeps per-request failover
 to a lower tier, and still sends the key to every replica.
 
-For a hashing service, the gateway spreads a request without a key at random in proportion to weight,
-rather than to the endpoint with the fewest requests in flight. Services that
+For a hashing service, the gateway spreads a request without a key at random in
+proportion to weight, rather than to the endpoint with the fewest requests in
+flight. Services that
 serve mostly keyless traffic, such as embeddings, set `type: None`.
 
 When a failed endpoint recovers, its conversations move back. Keeping them where
@@ -219,24 +221,22 @@ reports that it isn't serving.
 
 `spec.affinity` reaches each gateway through the service's `ModelRoute`, as the
 other routing fields do. Modelplane adds a load balancing policy to each route
-of a hashing service, and
-merges it into the gateway's policy so the route keeps the gateway's retries and
-ejection. Other services keep the gateway's policy alone.
+of a hashing service, and merges it into the gateway's policy so the route keeps
+the gateway's retries and ejection. Other services keep the gateway's policy alone.
 
 This needs two changes to agent-router, which Modelplane runs as the fleet
 gateway's AI layer and which already reads every request's body to find its
-model. It resolves the key into the header. It also gives Envoy one identity
-per endpoint, the `ModelEndpoint`'s namespace and name, with the endpoint's
-weight. Modelplane derives each backend's name from its gateway's route, so the
-backend name differs between gateways.
-By default Envoy places a host in the hash by address. Replicas on one cluster
-share a gateway address, a cluster gateway behind a load balancer resolves to
-several addresses that gateways can resolve differently, and a changed address
-would move conversations. Modelplane upgrades agent-router to a release that
-has both changes before it turns affinity on. Key resolution is the change
-every level depends on: without it, nothing has affinity. Without the endpoint
-identity, the fleet hop keeps least-request and the pickers still follow the
-key.
+model. It resolves the key into the header. It also gives Envoy one identity per
+endpoint, the `ModelEndpoint`'s namespace and name, with the endpoint's weight.
+Modelplane derives each backend's name from its gateway's route, so the backend
+name differs between gateways. By default Envoy places a host in the hash by
+address. Replicas on one cluster share a gateway address, a cluster gateway
+behind a load balancer resolves to several addresses that gateways can resolve
+differently, and a changed address would move conversations. Modelplane upgrades
+agent-router to a release that has both changes before it turns affinity on. Key
+resolution is the change every level depends on: without it, nothing has
+affinity. Without the endpoint identity, the fleet hop keeps least-request and
+the pickers still follow the key.
 
 ### Inside the replica
 
@@ -337,10 +337,10 @@ SGLang's `--enable-cache-report` or vLLM's `--enable-prompt-tokens-details`.
   at least 90% of prompt tokens after the first turn come from cache. Stopping
   one replica moves each of its active conversations once, and fewer than 5% of
   the others.
-- The data-parallel recipe from
-  [#500](https://github.com/modelplaneai/modelplane/issues/500), with two
-  pickers and the rendezvous strategy, also serves at least 90% of prompt
-  tokens after the first turn from cache.
+- The data-parallel recipe from [the DP routing
+  design](https://github.com/modelplaneai/modelplane/pull/721), with two pickers
+  and the rendezvous strategy, also serves at least 90% of prompt tokens after
+  the first turn from cache.
 - The docs describe the default, the key sources, the off switch, and when a
   conversation moves.
 
@@ -348,12 +348,12 @@ SGLang's `--enable-cache-report` or vLLM's `--enable-prompt-tokens-details`.
 
 Each step releases on its own:
 
-1. Modelplane upgrades llm-d's endpoint picker from v0.9.0 to v1.1.0, and makes
-   data-parallel ranks picker endpoints
-   ([#500](https://github.com/modelplaneai/modelplane/issues/500)).
+1. Modelplane makes data-parallel ranks picker endpoints
+   ([#721](https://github.com/modelplaneai/modelplane/pull/721)), on the v1.1.0
+   picker it runs since [#728](https://github.com/modelplaneai/modelplane/pull/728).
 2. agent-router resolves the key and gives each endpoint a stable identity and
-   weight. Modelplane upgrades to that release, which follows the upgrade in
-   [#720](https://github.com/modelplaneai/modelplane/issues/720), and adds
+   weight. Modelplane upgrades to that release from the v1.3.0 it runs since
+   [#723](https://github.com/modelplaneai/modelplane/pull/723), and adds
    `spec.affinity` and the key metric. Affinity defaults on, so the fleet hop of
    every single-tier service changes from least-request to hashing on upgrade.
 3. llm-d adds the rendezvous strategy and its spill metric. Then Modelplane's
@@ -372,9 +372,10 @@ gateway. This design uses its algorithm inside the replica instead.
 
 ### Hash the start of the prompt
 
-The fleet could hash the first bytes of the request, as [#71](https://github.com/modelplaneai/modelplane/issues/71) proposed. That
-doesn't need a key from the caller. The start of a request is the system prompt and
-tool list, which every session of an application shares, so every session would
+The fleet could hash the first bytes of the request, as
+[#71](https://github.com/modelplaneai/modelplane/issues/71) proposed. That
+doesn't need a key from the caller. The start of a request is the system prompt
+and tool list, which every session of an application shares, so every session would
 reach one endpoint. The key also hashes the first user message, which tells
 those sessions apart.
 
@@ -390,8 +391,8 @@ between pods and miss the cache.
 ### Remember each conversation's target
 
 A shared table from conversation to endpoint, or a cookie the client echoes,
-would keep moved conversations where they moved after a recovery. A shared table puts a
-store in every request's path across regions, and API clients don't echo
+would keep moved conversations where they moved after a recovery. A shared table
+puts a store in every request's path across regions, and API clients don't echo
 cookies or headers. Hashing gets the same placement without state, and pays one
 cache miss per moved conversation on recovery.
 
@@ -400,8 +401,9 @@ cache miss per moved conversation on recovery.
 Envoy can cap each host at a multiple of the average load and spill the rest,
 which would move conversations off a hot replica. Each gateway measures load
 from its own requests and would spill different conversations, disagreeing
-exactly when load is high, and Envoy Gateway doesn't expose the setting. A replica's picker spills between its own pods with a load signal
-every picker shares.
+exactly when load is high, and Envoy Gateway doesn't expose the setting. A
+replica's picker spills between its own pods with a load signal every picker
+shares.
 
 ### Shed load from a full replica
 
