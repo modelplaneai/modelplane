@@ -80,13 +80,14 @@ once some team object reaches the cluster
 (`functions/compose-inference-cluster/function/fn.py:639`).
 
 When a cache sets `huggingFace.authSecret`, the function copies only the
-referenced key into a Secret on each cluster (`fn.py:374`, `fn.py:421`), holds
-the Job back until it resolves (`fn.py:340`), and deletes the copy once the
+referenced key into a Secret on each cluster
+(`functions/compose-model-cache/function/fn.py:374`, `fn.py:421`), holds the
+Job back until it resolves (`fn.py:340`), and deletes the copy once the
 cluster is `Ready`.
 
 `compose-model-replica` never reads the cache's spec. The replica inherits
 `modelCacheRef` verbatim from the deployment
-(`apis/modelreplicas/definition.yaml:66`). The replica computes the PVC name
+(`apis/modelreplicas/definition.yaml:81`). The replica computes the PVC name
 with `cache_pvc_name()`, mounts it read-write at `/mnt/models`
 (`functions/compose-model-replica/function/backends/base.py:91`), and sets
 `HF_HUB_CACHE=/mnt/models` (`base.py:113`), because engines write tokenizer,
@@ -180,7 +181,7 @@ every source, because every source uses that layout. For every source other than
 of the weights. An engine with network access can't pull a newer commit from the
 Hub, or another repository that shares a fine-tune's name. ModelExpress works
 with every source, because it reads through `HF_HUB_CACHE` and keys on the
-cache's name (`base.py:186`).
+cache's name (`base.py:190`).
 
 ### Placement (0.8)
 
