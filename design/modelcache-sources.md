@@ -16,18 +16,18 @@ selector matches. On each cluster a hydration Job installs `huggingface_hub`
 from PyPI and downloads the repository into a ReadWriteMany claim, in Hugging
 Face's cache layout. Engine pods mount the claim at `/mnt/models`, and
 Modelplane points `HF_HUB_CACHE` at it. An engine loads the model by the same
-repository ID as it would with no cache, as in
-`vllm serve Qwen/Qwen3-Coder-480B-A35B-Instruct`.
-The fleet scheduler places replicas only on clusters the cache stages to. A
-multi-node engine needs a cache, because every pod in its gang must load the
-same weights, and uncoordinated downloads tear files and hit rate limits.
+repository ID as it would with no cache, as in `vllm serve
+Qwen/Qwen3-Coder-480B-A35B-Instruct`. The fleet scheduler places replicas only
+on clusters the cache stages to. A multi-node engine needs a cache, because
+every pod in its gang must load the same weights, and uncoordinated downloads
+tear files and hit rate limits.
 
 That assumes the weights come from Hugging Face, and that every cluster can
 reach it. A team that fine-tunes a model often keeps the result in its own
 registry or object store. A platform team may already have copied weights onto
 a volume in each cluster with its own tooling. To use a ModelCache, either team
 first uploads the weights to a Hugging Face repository, and every cluster then
-downloads them again: about 960 GB each for Qwen3-Coder-480B.
+downloads them again: about 960 GB each for Qwen3-Coder-480B at BF16.
 
 A fleet with no internet access can't use a ModelCache at all, because its
 hydration Jobs can't reach PyPI or Hugging Face. Without a cache, it has no
@@ -55,7 +55,8 @@ fleet with no internet access. This design should:
 - Keep an engine's command the same whichever source its cache uses, or with no
   cache.
 - Place replicas only on clusters where the cache's weights can mount.
-- Start a model from any cache offline, with docs and tests that show how.
+- Start a model offline from any cache that contains every repository its
+  engine reads, with docs and tests that show how.
 - Leave room for registries and object stores as later sources, without
   reworking the API.
 
@@ -80,8 +81,8 @@ platform team downloads the model in Hugging Face's cache layout, the layout
 hf download Qwen/Qwen3-Coder-480B-A35B-Instruct --cache-dir ./hub
 ```
 
-It copies `hub` onto an NFS export in each data center, and creates a volume for
-it on each cluster:
+It copies `hub`, symlinks intact, onto an NFS export in each data center, and
+creates a volume for it on each cluster:
 
 ```yaml
 apiVersion: v1
@@ -165,7 +166,7 @@ spec:
                   --nnodes=2 --node-rank=$(MODELPLANE_RANK)
                   --master-addr=$(MODELPLANE_LEADER_ADDRESS)
                   --port=8000
-              # Omitted for brevity: the recipe's other flags and EFA devices.
+              # Omitted for brevity: other flags and network devices.
         - role: Worker
           worker:
             nodes: 1
@@ -178,10 +179,21 @@ A `PersistentVolume` cache holds a Hugging Face cache tree at its `subPath`:
 `models--<org>--<name>/snapshots/<revision>/` for each repository, and
 `models--<org>--<name>/refs/main` naming the revision, because a bare repository
 ID resolves through `refs/main` offline. The tree contains every repository the
-engine reads, such as a separate tokenizer. Weights that never came from Hugging
-Face, such as a fine-tune, get a repository name of the team's choosing. The
-team copies the files into `models--<org>--<name>/snapshots/<revision>/` under
-any revision name, and writes that name to `refs/main`.
+engine reads, such as a separate tokenizer. Loading by path instead, as in `vllm
+serve /mnt/models`, would tie each engine's command to its cache's source.
+Weights that never came from Hugging Face, such as a fine-tune, get a repository
+name of the team's choosing, under any revision name:
+
+```text
+hub/models--acme--qwen3-coder-ft/
+├── refs/main                 # "v1", with no trailing newline
+└── snapshots/v1/
+    ├── config.json
+    ├── model-00001-of-00040.safetensors
+    └── ...
+```
+
+The engine then serves it as `vllm serve acme/qwen3-coder-ft`.
 
 Modelplane can't tell whether a volume contains a whole model, so an empty or
 incomplete volume fails only when the engine starts. The docs show the
@@ -199,7 +211,7 @@ matches the cluster only where the volume passes four checks:
 
 - **It's labelled for the cache's namespace.** Its `modelplane.ai/namespace`
   label, the label Modelplane already puts on mirrored namespaces, names the
-  cache's namespace.
+  cache's namespace, so one team's cache can't bind another team's volume.
 - **Its reclaim policy is `Retain`.** `Delete` and `Recycle` would remove the
   weights when the cache goes.
 - **Replicas on many nodes can mount it.** Its access modes include
@@ -237,21 +249,22 @@ status:
   clusters:
   - name: dc1
     phase: Ready
+    accessModes: [ReadWriteMany]
 ```
 
 ### The claim
 
 On each matched cluster Modelplane composes a claim with `volumeName` set. It
-copies the volume's storage class, volume mode and volume attributes class,
-because Kubernetes leaves a claim `Pending` if any of them differs from its
-volume's, plus its access modes and size. For
-a volume without a class, the usual air-gapped case, the claim sets
-`storageClassName: ""`. Left unset, the DefaultStorageClass admission plugin
-would give it the cluster's default class and it would never bind.
+copies the volume's access modes, size, storage class, volume mode and volume
+attributes class. Kubernetes leaves a claim `Pending` if any of the last three
+differs from its volume's. For a volume without a class, the usual air-gapped
+case, the claim sets `storageClassName: ""`. Left unset, the
+DefaultStorageClass admission plugin would give it the cluster's default class
+and it would never bind.
 
 A cluster's entry in `status.clusters[]` is `Pending` until the claim is
-`Bound`, then `Ready`. The entry also records whether the claim has
-`ReadWriteMany`, which the replica reads. There's no hydration Job and no
+`Bound`, then `Ready`. The entry's `accessModes` copies the bound claim's, for
+every source, and the replica reads it. There's no hydration Job and no
 credential. Deleting the ModelCache deletes its claims and leaves each volume
 `Released`, with its weights.
 
@@ -262,10 +275,12 @@ The volume's access modes decide how engines mount it:
 - **ReadOnlyMany** mounts read-only, with `readOnly: true` on both the pod's
   volume and its mount, as GKE requires. On GKE that lets one persistent disk
   serve many nodes without Filestore Enterprise, Modelplane's class there,
-  whose shares start at 1 TiB. An engine then needs its own files pointed
-  somewhere writable. A test for vLLM and SGLang finds the settings that do
-  that, and the docs list them. An engine the test doesn't cover needs a
-  ReadWriteMany volume.
+  whose shares start at 1 TiB.
+
+  A read-only engine needs its own files pointed somewhere writable. A read-only
+  test for vLLM and SGLang finds the settings, and the docs list them. Another
+  engine fails at startup when it writes to the mount, and its replica reports
+  the error.
 
 ### The replica
 
@@ -274,10 +289,10 @@ claim's name from the cache's without reading the cache.
 
 Instead, the replica reads the referenced ModelCache from its own namespace. It
 mounts the cache's claim at `/mnt/models` with the cache's `subPath`, read-only
-unless the cluster's entry records `ReadWriteMany`. It sets `HF_HUB_CACHE` to
-the mount for every source, because every source uses that layout. On a Dynamo
-cluster it adds ModelExpress's variables for every source as well, because
-ModelExpress finds the weights through `HF_HUB_CACHE`.
+unless the cluster's entry lists `ReadWriteMany` in `accessModes`. It sets
+`HF_HUB_CACHE` to the mount for every source, because every source uses that
+layout. On a Dynamo cluster it adds ModelExpress's variables for every source as
+well, because ModelExpress finds the weights through `HF_HUB_CACHE`.
 
 For every source but `HuggingFace`, the replica also sets `HF_HUB_OFFLINE=1`.
 The cache is then the only place the engine reads weights from. An engine with
@@ -300,25 +315,24 @@ entry is `Ready`, since a replica can't mount a claim that hasn't bound. When no
 cluster qualifies, the deployment's `NoCacheStorage` message says what the
 cache's source needs.
 
-Placement ignores the `Failed` phase, because the TTL controller deletes a
-failed hydration Job and Modelplane recreates it. The phase cycles between
-`Hydrating` and `Failed`, and placement that read it would move replicas off the
-cluster and back each time.
+Placement ignores the `Failed` phase, which cycles with `Hydrating` while
+Modelplane recreates a failed hydration Job.
 
 ### Offline startup
 
-A model can start from any cache with no access to Hugging Face. The docs cover
-what that takes:
+A model doesn't need Hugging Face to start when its cache contains every
+repository its engine reads. The docs cover what that takes:
 
 - **Every file the engine reads is in the cache**, including the weights,
   tokenizer, config and the loader's index, as [the layout](#the-layout) says.
   A Hugging Face cache downloads the whole repository by default.
-- **The engine runs with `HF_HUB_OFFLINE=1`.** Modelplane sets it for every
-  source but `HuggingFace`. With a Hugging Face cache, the ML team sets it in
-  the engine container's `env`.
+- **The engine runs with `HF_HUB_OFFLINE=1`.** With a Hugging Face cache, the ML
+  team sets it in the engine container's `env`. Modelplane doesn't set it there,
+  because an engine may fetch a second repository at startup, such as a separate
+  tokenizer, that the one cache a deployment references doesn't contain.
 - **The engine passes the revision the cache staged** when the cache pins one,
-  because a bare repository ID resolves through `refs/main`, which a pinned
-  cache may lack.
+  because a bare repository ID resolves through `refs/main`, and pinning a
+  revision writes no `refs/main`.
 
 End-to-end tests serve a Hugging Face cache and a filled volume with
 `HF_HUB_OFFLINE=1`, each with the engine command of an uncached deployment.
@@ -329,12 +343,9 @@ The fields that name a cache's content are immutable: `spec.source`,
 `spec.persistentVolume`, `huggingFace.repo` and `huggingFace.revision`. A
 Hugging Face cache drops its hydration Job once it's `Ready`, so a changed
 `repo` or `revision` would leave it serving the old weights while its spec named
-new ones. The rules belong to `spec` and test each field with `has()`, so they
-also reject setting or unsetting an optional field, such as a first `revision`.
-`authSecret` and `clusterSelector` stay editable, and so does `sizeGiB`,
-because a claim can grow. A rejected change reads "spec.persistentVolume is
-immutable. Create a new ModelCache instead.", matching CapacityReservation's
-wording.
+new ones. Setting or unsetting one of these fields counts as a change too.
+`huggingFace.authSecret`, `huggingFace.sizeGiB` and `clusterSelector` stay
+editable.
 
 ## Future improvements
 
@@ -345,9 +356,7 @@ An `OCI` source would mount a container image of weights read-only as an
 [image volume](https://kubernetes.io/docs/concepts/storage/volumes/#image).
 `spec.oci.ref` would require a digest, pinning the weights across nodes without
 Modelplane resolving a tag per cluster. The cache would match a cluster once its
-InferenceCluster reports that it can mount image volumes. The admin sets that
-for each cluster, and on GKE and EKS it defaults on from Kubernetes 1.35,
-because Modelplane chooses the node image there. The kubelet mounts image
+InferenceCluster reports that it can mount image volumes. The kubelet mounts image
 volumes read-only, so OCI waits on the read-only test. If engines can't load
 from a read-only path, OCI hydrates the image into a claim instead.
 
@@ -362,35 +371,11 @@ registry credentials for the whole cluster, so this design leaves them out.
 
 An `ObjectStore` source would stage like `HuggingFace`, with a different
 download command. `spec.objectStore` would take a URI (`s3://`, `gs://` or
-`az://`), an optional endpoint and `sizeGiB`, so MinIO, R2, Nebius and
-CoreWeave storage don't each need an enum value. Its hydration Job would need
-an image with the store's tools, where today's Job installs `huggingface_hub`
-at run time. The Job would authenticate only with the cache's `authSecret`. It
-runs as a service account in the team's namespace on each cluster, which
-nothing binds to a cloud role today, and binding one through workload identity
-needs a design of its own.
+`az://`), an optional endpoint and `sizeGiB`, so MinIO, R2, Nebius and CoreWeave
+storage don't each need an enum value. Its hydration Job would need an image
+with the store's tools, and would authenticate with the cache's `authSecret`.
 
 ## Alternatives considered
-
-### Hugging Face only
-
-With one source, a team can already push its weights to a private Hugging Face
-repository and stage them with an `authSecret`, and nothing in Modelplane
-changes. But that routes the weights through Hugging Face and downloads them
-again on every cluster, and a fleet with no internet access still can't stage
-at all.
-
-### Load by path
-
-A `PersistentVolume` cache could hold the model's files at any directory, and
-the engine would load them by path, as in `vllm serve /mnt/models`. That's
-simpler for the platform team, which could copy a model directory as it is. But
-the engine's command would then depend on the cache's source, and moving a
-deployment between a Hugging Face cache and a volume would mean editing every
-member's command. ModelExpress, which finds weights through `HF_HUB_CACHE`,
-wouldn't work with such a cache either. Requiring one layout keeps the command
-the same everywhere. It costs one `hf download` flag for weights on the Hub,
-and building the tree by hand for weights that aren't.
 
 ### Member template volumes
 
@@ -402,43 +387,3 @@ NFS server they all share. Placement doesn't know which clusters have that
 storage, so a replica can land where the mount fails, and no status reports
 which clusters can serve. A volume name gives each cluster's storage one handle
 that matching and placement can check.
-
-### A claim instead of a volume
-
-The ModelCache could refer to a claim the platform team creates and binds. The
-claim would have to be in the team's namespace on each cluster, whose hashed
-name Modelplane creates only once something of the team's targets that cluster.
-Because a cache targets a cluster only once it matches, the claim couldn't
-exist before the cache matched, and the platform team would have to find the
-hashed namespace on every cluster. Being cluster-scoped, a volume can exist
-before any ModelCache does.
-
-### Orphaned claims
-
-Modelplane could leave its claims behind when someone deletes a cache. A
-recreated cache would then find the volume still bound to a claim with its
-name, and nobody would have to clear a `Released` volume's `claimRef` by hand.
-But deleting a cache would also leave a claim on every cluster it matched, with
-nothing to remove it.
-
-### Resolved mounts
-
-The replica could learn what to mount without reading the cache. The deployment
-could copy the claim and `subPath` into the replica's `modelCacheRef`. That
-turns a reference into resolved data, and the replica would infer the source
-from the fields present. Or the cache's status could publish, for each cluster,
-the pod volumes and environment that read its weights there, and the replica
-would copy them without knowing the source. That keeps all knowledge of sources
-in one function, but the published schema would grow with each source to cover
-`subPath`, read-only mounts, image volumes and pull secrets. For one new source,
-reading the cache is smaller, and a published mount can replace it later.
-
-### `HF_HUB_OFFLINE` for Hugging Face caches
-
-Modelplane could set `HF_HUB_OFFLINE=1` on every engine that references a
-Hugging Face cache too, making offline startup the default for every source.
-That breaks an engine that fetches a second repository at startup, such as a
-separate tokenizer, while a deployment can reference only one cache. A volume
-contains whatever repositories its tree has, so the same risk doesn't apply
-there. Documenting the setting for Hugging Face caches leaves the choice to the
-ML team, which knows what its engine fetches.
