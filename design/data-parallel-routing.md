@@ -16,20 +16,24 @@ ranks, each with a separate prefix cache, behind one HTTP server, and gives
 each request to a rank by load. The turns of a session spread across ranks,
 and the engine computes the same prefix again.
 
-An engine declares how many DP ranks its HTTP server addresses. Modelplane
-makes each rank an endpoint of the cluster's picker, with its own
-load. The picker applies the same affinity policy to ranks that it applies to
-pods, and names the rank it chose in the `X-Data-Parallel-Rank` header. The
-engine runs the request on that rank.
+The user sets llm-d's annotation on the engine's server pod to the number of DP
+ranks behind its HTTP server. The cluster's picker makes each rank an endpoint,
+with its own load. It applies the same affinity policy to ranks that it applies
+to pods, and names the rank it chose in the `X-Data-Parallel-Rank` header. The
+engine runs the request on that rank. Modelplane reads the annotation only to
+choose where the picker reads a two-node SGLang engine's load.
 
 ```yaml
 engines:
 - name: glm
-  dataParallel:
-    ranks: 8
   members:
   - role: Standalone
     template:
+      metadata:
+        annotations:
+          llm-d.ai/data-parallel-size-local: "8"
+        labels:
+          llm-d.ai/engine-type: sglang
       spec:
         containers:
         - name: engine
@@ -86,7 +90,8 @@ of prompt tokens came from cache. With eight DP ranks (DEP8) on the same node,
 - Rank routing doesn't add a policy of its own. Whatever the picker applies to
   pods, such as prefix scoring or an affinity key, applies to ranks.
 - It works on one node on every backend, and across nodes wherever Modelplane
-  gives each pod its rank, for any engine that meets one contract.
+  gives each pod its rank, for any engine that meets one contract and whose load
+  llm-d's picker reads.
 
 Choosing the cluster is [#71](https://github.com/modelplaneai/modelplane/issues/71).
 
@@ -97,10 +102,11 @@ Choosing the cluster is [#71](https://github.com/modelplaneai/modelplane/issues/
 Rank routing needs two inputs. The number of ranks behind the engine's HTTP
 server is a fact: the engine's flags set it, and any other value is wrong. How
 to route over the ranks is policy, such as whether affinity is on and which key
-it follows. Policy belongs to [#693](https://github.com/modelplaneai/modelplane/issues/693),
-which sets it once for clusters, pods, and ranks, including the operator's
-switch that turns affinity off for a model. This design adds the fact, on the
-engine that the fact describes, and leaves the policy to #693.
+it follows. Policy belongs to
+[#693](https://github.com/modelplaneai/modelplane/issues/693), which sets it
+once for clusters, pods, and ranks, including the operator's switch that turns
+affinity off for a model. This design has the user state the fact beside the
+flags that set it, on the server pod, and leaves the policy to #693.
 
 ### The engine contract
 
@@ -122,36 +128,29 @@ On one node its `/metrics` labels each rank `dp_rank`. Across nodes `/metrics`
 covers only the leader's ranks, and `/v1/loads?format=prometheus` reports every
 rank. An engine that ignores the header balances ranks itself, as it does today.
 
-### Declare the ranks
+### Annotate the server
 
-An engine sets `dataParallel.ranks` to the number of DP ranks its HTTP server
-addresses. That's the one fact routing needs. The engine's flags set its layout
-as they do today. Modelplane doesn't inject parallelism into an engine, as the
-[unopinionated deployments design](./unopinionated-deployments.md) decided. An
-engine without `dataParallel` routes to the pod and leaves the rank to the
-engine, as today.
+The engine's Standalone or Leader member sets llm-d's annotation
+`llm-d.ai/data-parallel-size-local` in its template to the number of DP ranks
+its HTTP server addresses, and the label `llm-d.ai/engine-type` to `vllm` or
+`sglang`. Member templates pass both to the pod. The engine's flags set its
+layout as they do today. Modelplane doesn't inject parallelism into an engine,
+as the [unopinionated deployments design](./unopinionated-deployments.md)
+decided. An engine without the annotation routes to the pod and leaves the rank
+to the engine, as today.
 
-The count is the same however the engine spreads its ranks over pods. An
-engine on one node sets the ranks on that node. An engine across nodes whose
-leader serves every rank, as SGLang and vLLM's internal load balancer do, sets
-the total. So does an engine whose leader runs only the HTTP server, with
-`--data-parallel-size-local=0`, and puts every rank on its workers.
+Despite its name, the annotation counts every rank behind the server, however
+the engine spreads them over pods. On one node that's the node's ranks. Across
+nodes it's the total, both when the leader serves every rank, as SGLang and
+vLLM's internal load balancer do, and when the leader runs only the HTTP server,
+with `--data-parallel-size-local=0`.
 
-`ranks` is from 2 to 64. Sixty-four is the most ranks llm-d's picker addresses
-behind one server, and the API rejects a larger count rather than route to the
-pod without saying so. `dataParallel` is a struct so that it can grow: placing
-HTTP servers on more pods than the leader would add a field beside `ranks`.
-
-In every layout above, `ranks` equals the ranks the engine's flags set. For
-vLLM that's `--data-parallel-size`, or `-dp`. For SGLang it's `--dp-size` times
-`--attn-dp-size`, also spelled `--data-parallel-size` and
-`--attention-data-parallel-size`. SGLang v0.5.23 deprecates the older
-`--dp-size=N --enable-dp-attention` for `--attn-dp-size=N`, and both give `N`.
-When the Standalone or Leader member's arguments set these flags, as
-`--attn-dp-size=8` or `--attn-dp-size 8`, the API rejects a `ranks` that
-differs. It matches whole flag names, so `--data-parallel-size-local` doesn't
-count. The flags can also come from a config file or a shell command, and there
-the count stays the one source.
+The count equals the ranks the engine's flags set. For vLLM that's
+`--data-parallel-size`, or `-dp`. For SGLang it's `--dp-size` times
+`--attn-dp-size`. SGLang v0.5.23 deprecates the older `--dp-size=N
+--enable-dp-attention` for `--attn-dp-size=N`, and both give `N`. llm-d
+addresses at most 64 ranks behind one server, and gives a pod with a larger or
+malformed count no endpoints.
 
 This deployment serves GLM-5.3 with eight DP ranks on one node:
 
@@ -169,8 +168,6 @@ spec:
         name: glm-5.3-nvfp4-b300
       engines:
       - name: glm
-        dataParallel:
-          ranks: 8
         members:
         - role: Standalone
           nodeSelector:
@@ -181,6 +178,8 @@ spec:
               - cel: device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].architecture == "Blackwell"
           template:
             metadata:
+              annotations:
+                llm-d.ai/data-parallel-size-local: "8"
               labels:
                 llm-d.ai/engine-type: sglang
             spec:
@@ -199,19 +198,18 @@ spec:
                 - --port=8000
 ```
 
-Across two nodes the engine sets `ranks: 16` and adds a Worker member with
-`worker.nodes: 1`. Both members pass SGLang's flags for a two-node launch:
-`--tp-size=16`, `--attn-dp-size=16`, `--nnodes=2`, `--dist-init-addr` with the
-leader's address, and `--node-rank=$(MODELPLANE_RANK)`. A vLLM engine on two
-nodes runs its leader and a headless worker as the unopinionated deployments
-design shows, and sets `ranks: 16` because its leader's server addresses all 16
-ranks.
+Across two nodes the leader sets the annotation to `"16"`, and the engine adds
+a Worker member with `worker.nodes: 1`. Both members pass SGLang's flags for a
+two-node launch: `--tp-size=16`, `--attn-dp-size=16`, `--nnodes=2`,
+`--dist-init-addr` with the leader's address, and
+`--node-rank=$(MODELPLANE_RANK)`. A vLLM engine on two nodes runs its leader
+and a headless worker as the unopinionated deployments design shows, and sets
+`"16"` because its leader's server addresses all 16 ranks.
 
 ### Route to ranks
 
-Modelplane makes the engine's HTTP server `ranks` endpoints of the picker, one
-per rank. The picker runs the same scorers and weights on rank endpoints that
-it runs on pods.
+The picker makes the engine's HTTP server one endpoint per rank. It runs the
+same scorers and weights on rank endpoints that it runs on pods.
 
 ```mermaid
 flowchart LR
@@ -237,27 +235,21 @@ or later, which Modelplane's default picker runs since
 [#728](https://github.com/modelplaneai/modelplane/pull/728). A user-written
 picker older than v1.1.0 ignores rank routing.
 
-llm-d reads the ranks behind a pod's server from the pod annotation
-`llm-d.ai/data-parallel-size-local`. Modelplane sets it to `ranks` on the
-Standalone or Leader pod of an engine with `dataParallel`. The v1.1.0 picker
-splits any pod with the annotation into rank endpoints, whatever its
-configuration. The API rejects the annotation in a member template unless the
-deployment writes its own picker. The picker sets `X-Data-Parallel-Rank` on
-every request it sends to a rank and replaces any value the client sent.
+The v1.1.0 picker splits any pod with the annotation into rank endpoints,
+whatever its configuration. It sets `X-Data-Parallel-Rank` on every request it
+sends to a rank and replaces any value the client sent. It reads each engine's
+load by the `llm-d.ai/engine-type` label, and without the label reads vLLM's
+metric names. vLLM's load comes from `/metrics`, and so does SGLang's on one
+node. Modelplane's picker configuration doesn't change for vLLM, or for SGLang
+on one node.
 
-Modelplane renders the default picker's configuration, one per replica. It
-reads each engine's load from where the engine reports it, by the
-`llm-d.ai/engine-type` label the picker already uses to read engine metrics.
-Without the label, or with a value it doesn't know, the picker reads vLLM's
-metric names. With the default picker, the API requires an engine with
-`dataParallel` to set the label to `vllm` or `sglang` on its Standalone or
-Leader member. vLLM's load comes from `/metrics`, and so does
-SGLang's on one node. For an SGLang engine with `dataParallel` and a Worker
-member, the picker reads `/v1/loads`, whose metric names differ. Modelplane
-already gives the picker the engine's KV block size from its flags, which
-`/v1/loads` doesn't report. A picker reads every endpoint's load from one path,
-so the API rejects a replica that has such an engine beside any engine read from
-`/metrics`. Supporting another engine adds an entry for its type.
+A two-node SGLang engine's `/metrics` covers only the leader's ranks, so the
+picker would see the worker's ranks as idle. Modelplane renders the default
+picker's configuration, one per replica. It reads `/v1/loads` when every engine
+in the replica has a Worker member and sets the annotation and
+`llm-d.ai/engine-type: sglang` on its Leader member. Otherwise the picker reads
+`/metrics`, as it does today. Modelplane already gives the picker the engine's
+KV block size from its flags, which `/v1/loads` doesn't report.
 
 Modelplane runs two pickers, and each learns prefixes only from the requests it
 routes. A picker that hasn't seen a session's earlier turns routes it by load,
@@ -268,27 +260,27 @@ happens, and ranks add many. The rendezvous strategy from
 because both pickers derive the same rank from the affinity key. Rank
 routing releases before it, with the scorers alone.
 
+A deployment that writes its own picker, with `serving.router: EndpointPicker`,
+sets the load source in its own picker configuration.
+Prefill and decode engines need a user-written picker today, so this is how
+they use rank routing, with llm-d's routing sidecar at v1.1.0 or later to pass
+the prefill rank.
+
 ### Acceptance
 
 A busy rank costs more than a busy pod, because the ranks step together. The
 weights stay as they are, and runs of the GLM-5.3 workload above, at one load
 with two pickers, decide whether they hold. Modelplane publishes recipes for
 SGLang on one node and on two, and runs vLLM across two nodes once. Each run
-compares its engine and layout with and without `dataParallel`, where the engine
+compares its engine and layout with and without the annotation, where the engine
 balances its own ranks. For SGLang on one node, that baseline serves 64% of
 prompt tokens from cache. With the scorers alone, a run passes when its cached
 share is higher than its baseline's, and throughput and median and p99 time to
-first token are no worse. The p99 shows a busy rank holding the others back.
-If a run fails, rank routing releases with the rendezvous strategy instead.
-With the rendezvous strategy, a run passes when at least 90% of prompt tokens
-come from cache, with the same bar on throughput and time to first token. The recipes set `--enable-cache-report`, which makes SGLang report
-cached tokens.
-
-A deployment that writes its own picker, with `serving.router: EndpointPicker`,
-gets the annotation, and its own picker configuration sets the load source.
-Prefill and decode engines need a user-written picker today, so this is how
-they use rank routing, with llm-d's routing sidecar at v1.1.0 or later to pass
-the prefill rank.
+first token are no worse. The p99 shows a busy rank holding the others back. If
+a run fails, rank routing releases with the rendezvous strategy instead. With
+the rendezvous strategy, a run passes when at least 90% of prompt tokens come
+from cache, with the same bar on throughput and time to first token. The recipes
+set `--enable-cache-report`, which makes SGLang report cached tokens.
 
 ### Limits
 
@@ -297,26 +289,33 @@ the prefill rank.
 - The picker checks health per pod. A rank that stalls while its pod reports
   healthy keeps getting requests, and its load keeps its last value.
 - One HTTP server takes every request for the engine's ranks, as it does today.
-- Each rank endpoint scrapes the server's load URL. The server answers `ranks`
-  scrapes per picker where it answered one. The acceptance runs measure
+- Each rank endpoint scrapes the server's load URL. The server answers one
+  scrape per rank per picker where it answered one. The acceptance runs measure
   the cost.
 - The picker sees every engine's copies times its ranks as endpoints, up to 8
   engines times 64 copies times 64 ranks in a replica, and keeps a prefix index
   for each.
 - Until llm-d releases the rendezvous strategy, the two pickers can split a
   conversation across two ranks. The acceptance runs bound the cost.
-- A `ranks` that doesn't match a DP size set outside the engine's arguments
-  isn't detected. A count above the engine's sends requests to ranks the engine
-  rejects, and a count below it leaves ranks idle.
-- An engine without `dataParallel` passes a client's `X-Data-Parallel-Rank` to
+- Modelplane doesn't check the annotation against the engine's flags. A count
+  above the engine's sends requests to ranks the engine rejects, and a count
+  below it leaves ranks idle.
+- In a replica with any other engine, the picker reads a two-node SGLang
+  engine's load from `/metrics`. It sees the worker's ranks as idle and sends
+  them more requests, and because the ranks step together, the whole engine
+  slows. Such a replica should leave the annotation off.
+- An engine with the annotation and without the `llm-d.ai/engine-type` label is
+  read with vLLM's metric names. An SGLang engine then shows every rank with
+  zero load.
+- An engine without the annotation passes a client's `X-Data-Parallel-Rank` to
   the engine, as it does today.
 
 ## Future improvements
 
 **More HTTP servers.** When one server limits throughput, vLLM can run a
 server on every node or on every rank. Either changes which pods and
-ports serve, and how the header counts ranks. That's a new field in
-`dataParallel` beside `ranks`.
+ports serve, and how the header counts ranks, which one annotation can't
+describe. That would be a field on the engine.
 
 **Engine-reported prefixes.** The picker can follow the engine's KV cache
 events per rank instead of learning prefixes from its own routing. Both pickers
@@ -326,32 +325,23 @@ would then see the same cache.
 
 ### Inject the layout
 
-Modelplane could take the engine's DP size and split it evenly over the
+Modelplane could take a declared DP size and split it evenly over the
 engine's pods, setting each pod's local size in a variable for its flags.
 The size would then have one source. That reverses the unopinionated
 deployments design, which leaves parallelism to the engine's flags, and an even
 split doesn't describe a leader that runs only the HTTP server. Routing needs
 only the ranks behind the server.
 
-### Let the user set the annotation
+### A ranks field
 
-Member templates pass annotations through, so a user could set llm-d's
-annotation and get rank routing from the v1.1.0 picker with no new field, as
-users already set `llm-d.ai/engine-type`. The default picker would then route to
-ranks without Modelplane knowing it. Modelplane couldn't choose the load source,
-so a two-node SGLang engine would read `/metrics`, which covers only the
-leader's ranks. It also couldn't reject a replica that mixes load sources, or
-check the count against the engine's flags. Modelplane renders the default
-picker's configuration, so it needs the count.
-
-### The ranks in the routing policy
-
-#693's routing policy could store each engine's rank count next to the session
-key and the off switch, so one block would describe a model's routing. The
-policy would list engines by name and repeat the engine list. The count would
-also sit apart from the engine whose flags set it. The count describes the
-engine, like a member's `nodes`, so it stays on the engine, and the policy
-controls whether affinity applies to ranks.
+An engine could declare `dataParallel.ranks`, and Modelplane would set the
+annotation, choose the load source, and reject a count above 64, a missing
+engine-type label, a replica that mixes load sources, and a count that differs
+from the engine's flags. Those checks would catch real mistakes, at the cost of
+an API field for a value llm-d already defines as a pod annotation. The flag
+check also means parsing flags, which misses those set in a config file or a
+shell command. With the annotation, the docs and Limits cover those cases. A
+field can come when more HTTP servers need one, and bring the checks with it.
 
 ### A server placement enum
 
@@ -377,11 +367,3 @@ SGLang's HiCache and LMCache can give ranks a shared tier in host memory or on
 [local disk](./kv-cache-offload.md). A hit there still copies KV to the GPU,
 and the setup differs per engine. Routing keeps hits in GPU memory, and a
 deployment can use both.
-
-### Read the engine's flags
-
-Modelplane already reads the KV block size from `--block-size` or
-`--page-size`. It could read the DP size flags the same way. The count can also come
-from a config file or a shell command. Each miss loses rank
-routing without an error. A declared count makes rank routing a choice the
-deployment shows, and Modelplane checks it against the flag where it finds one.
