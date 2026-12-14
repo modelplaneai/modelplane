@@ -1,0 +1,4 @@
+# Every PR requests a review from the maintainers team, which GitHub replaces
+# with one maintainer. See the team's code review settings.
+*          @modelplaneai/maintainers
+/design/   @negz @modelplaneai/maintainers
