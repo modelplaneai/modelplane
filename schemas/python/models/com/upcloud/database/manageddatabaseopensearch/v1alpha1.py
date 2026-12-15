@@ -1157,6 +1157,16 @@ class Properties(BaseModel):
     (Block List) Search Backpressure Settings. (see below for nested schema)
     Search Backpressure Settings.
     """
+    searchCancelAfterTimeInterval: str | None = None
+    """
+    (String) Hard limit for search requests. When it is reached, the search task is cancelled and the request fails. OpenSearch default value is used when this is not defined.
+    Hard limit for search requests. When it is reached, the search task is cancelled and the request fails. OpenSearch default value is used when this is not defined.
+    """
+    searchDefaultSearchTimeout: str | None = None
+    """
+    (String) Soft timeout for search requests that don't set their own timeout. When it is reached, the search returns partial results with timed_out: true, and the search task keeps running unless it is cancelled. OpenSearch default value is used when this is not defined.
+    Soft timeout for search requests that don't set their own timeout. When it is reached, the search returns partial results with `timed_out: true`, and the search task keeps running unless it is cancelled. OpenSearch default value is used when this is not defined.
+    """
     searchInsightsTopQueries: SearchInsightsTopQueries | None = None
     """
     (Block List) (see below for nested schema)
@@ -1900,6 +1910,16 @@ class PropertiesModel(BaseModel):
     """
     (Block List) Search Backpressure Settings. (see below for nested schema)
     Search Backpressure Settings.
+    """
+    searchCancelAfterTimeInterval: str | None = None
+    """
+    (String) Hard limit for search requests. When it is reached, the search task is cancelled and the request fails. OpenSearch default value is used when this is not defined.
+    Hard limit for search requests. When it is reached, the search task is cancelled and the request fails. OpenSearch default value is used when this is not defined.
+    """
+    searchDefaultSearchTimeout: str | None = None
+    """
+    (String) Soft timeout for search requests that don't set their own timeout. When it is reached, the search returns partial results with timed_out: true, and the search task keeps running unless it is cancelled. OpenSearch default value is used when this is not defined.
+    Soft timeout for search requests that don't set their own timeout. When it is reached, the search returns partial results with `timed_out: true`, and the search task keeps running unless it is cancelled. OpenSearch default value is used when this is not defined.
     """
     searchInsightsTopQueries: SearchInsightsTopQueries | None = None
     """
