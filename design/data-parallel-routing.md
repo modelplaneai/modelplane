@@ -20,8 +20,8 @@ The user sets llm-d's annotation on the engine's server pod to the number of DP
 ranks behind its HTTP server. The cluster's picker makes each rank an endpoint,
 with its own load. It applies the same affinity policy to ranks that it applies
 to pods, and names the rank it chose in the `X-Data-Parallel-Rank` header. The
-engine runs the request on that rank. Modelplane reads the annotation only to
-choose where the picker reads a two-node SGLang engine's load.
+engine runs the request on that rank. Only the picker reads the annotation.
+Modelplane doesn't.
 
 ```yaml
 engines:
@@ -244,12 +244,10 @@ node. Modelplane's picker configuration doesn't change for vLLM, or for SGLang
 on one node.
 
 A two-node SGLang engine's `/metrics` covers only the leader's ranks, so the
-picker would see the worker's ranks as idle. Modelplane renders the default
-picker's configuration, one per replica. It reads `/v1/loads` when every engine
-in the replica has a Worker member and sets the annotation and
-`llm-d.ai/engine-type: sglang` on its Leader member. Otherwise the picker reads
-`/metrics`, as it does today. Modelplane already gives the picker the engine's
-KV block size from its flags, which `/v1/loads` doesn't report.
+default picker would see the worker's ranks as idle. Such an engine writes its
+own picker, as below, that reads `/v1/loads` and sets the engine's KV block
+size, which `/v1/loads` doesn't report. Modelplane's two-node SGLang recipe
+includes that picker configuration.
 
 Modelplane runs two pickers, and each learns prefixes only from the requests it
 routes. A picker that hasn't seen a session's earlier turns routes it by load,
@@ -300,10 +298,10 @@ set `--enable-cache-report`, which makes SGLang report cached tokens.
 - Modelplane doesn't check the annotation against the engine's flags. A count
   above the engine's sends requests to ranks the engine rejects, and a count
   below it leaves ranks idle.
-- In a replica with any other engine, the picker reads a two-node SGLang
-  engine's load from `/metrics`. It sees the worker's ranks as idle and sends
-  them more requests, and because the ranks step together, the whole engine
-  slows. Such a replica should leave the annotation off.
+- The default picker reads a two-node SGLang engine's load from `/metrics`. It
+  sees the worker's ranks as idle and sends them more requests, and because the
+  ranks step together, the whole engine slows. Such an engine writes its own
+  picker or leaves the annotation off.
 - An engine with the annotation and without the `llm-d.ai/engine-type` label is
   read with vLLM's metric names. An SGLang engine then shows every rank with
   zero load.
@@ -342,6 +340,14 @@ an API field for a value llm-d already defines as a pod annotation. The flag
 check also means parsing flags, which misses those set in a config file or a
 shell command. With the annotation, the docs and Limits cover those cases. A
 field can come when more HTTP servers need one, and bring the checks with it.
+
+### Choose the load source for two-node SGLang
+
+Modelplane could render the default picker to read `/v1/loads` when a replica's
+engines are two-node SGLang with the annotation. Users of the published recipe
+wouldn't write a picker. It would also mean Modelplane infers what a
+deployment runs from its members and labels, which this design avoids. Prefill and decode
+engines already write their own picker, and two-node SGLang does the same.
 
 ### A server placement enum
 
