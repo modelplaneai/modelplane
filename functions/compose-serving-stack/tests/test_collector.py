@@ -253,7 +253,7 @@ def _config(
                             "metric_relabel_configs": [
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name", "gateway"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0;inference-gateway",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0;inference-gateway",
                                     "target_label": "__tmp_model",
                                     "replacement": "true",
                                 },
@@ -264,15 +264,15 @@ def _config(
                                 },
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0",
                                     "target_label": "namespace",
                                     "replacement": "$1",
                                 },
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0",
                                     "target_label": "service",
-                                    "replacement": "$2",
+                                    "replacement": "$2/$3",
                                 },
                                 {
                                     "source_labels": ["__name__"],
@@ -913,10 +913,25 @@ def _rq_active(*, cluster: str, gateway: str) -> dict[str, str]:
 IN_FLIGHT_CASES = [
     InFlightCase(
         name="FleetModel",
-        reason="The fleet gateway's cluster for a ModelService's route is kept, with only its namespace and service.",
+        reason="The fleet gateway's cluster for a ModelService's route is kept, with only its namespace and the name a caller sends.",
         job="modelplane-gateway",
         series=_rq_active(cluster="httproute/mp-ml-team-51733/qwen/rule/0", gateway="inference-gateway"),
-        want={"__name__": "envoy_cluster_upstream_rq_active", "namespace": "mp-ml-team-51733", "service": "qwen"},
+        want={
+            "__name__": "envoy_cluster_upstream_rq_active",
+            "namespace": "mp-ml-team-51733",
+            "service": "ml-team/qwen",
+        },
+    ),
+    InFlightCase(
+        name="HashLikeNamespace",
+        reason="Only the mirrored namespace's own hash is removed, not a team namespace's ending that looks like one.",
+        job="modelplane-gateway",
+        series=_rq_active(cluster="httproute/mp-team-abc12-cdd06/qwen/rule/0", gateway="inference-gateway"),
+        want={
+            "__name__": "envoy_cluster_upstream_rq_active",
+            "namespace": "mp-team-abc12-cdd06",
+            "service": "team-abc12/qwen",
+        },
     ),
     InFlightCase(
         name="SecondRule",
@@ -1298,7 +1313,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="bf9f20dbf7395c33",
+                    config_hash="d827a543caf64a92",
                     volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                     volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                     env_from=None,
@@ -1343,7 +1358,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="0ea380e9f77800b0",
+                    config_hash="7089cf87a160d3f0",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -1410,7 +1425,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="ef7d68c65dc5ffd0",
+                    config_hash="759e8f8499dee272",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-vendor", "secret": {"secretName": "vendor-token"}},
