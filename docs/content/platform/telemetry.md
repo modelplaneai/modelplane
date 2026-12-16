@@ -40,10 +40,10 @@ caller's name, the same as `service`.
 The collector sums each deployment's replicas, so the latency series aren't
 split by replica.
 `modelplane_frontend_requests_active` is counted per `ModelService` instead. Its
-`service` label is the service's name alone, and it has the same `namespace`
-label as an engine's series: the team's namespace as it's mirrored on the
-inference cluster, such as `mp-ml-team-51733`. The namespace in the latency
-series' `service` is the team's own, such as `ml-team`, so the two don't join on it.
+`service` label is `<team namespace>/<service>` too, so the two join on it, except
+that a team namespace longer than 54 characters is cut short. It also has the same
+`namespace` label as an engine's series: the team's namespace as it's mirrored on
+the inference cluster, such as `mp-ml-team-51733`.
 
 Each replica publishes its own series, so combine them in your query. The
 gateway's latency series are already summed across replicas, but each gateway
@@ -122,13 +122,14 @@ max by (deployment) (modelplane_kv_cache_utilization_ratio) > 0.95
 An engine works on a request until it finishes or is told to stop. When a caller
 disconnects and the engine isn't told, the engine's running and waiting counts don't
 drop while the gateway's count of open requests does, and new requests queue behind
-output nobody reads. To compare the two for a deployment `qwen3-8b` that a
-`ModelService` of the same name fronts, and that serves each request on one engine:
+output nobody reads. To compare the two for a deployment `qwen3-8b` in the `ml-team`
+namespace that a `ModelService` of the same name fronts, and that serves each request
+on one engine:
 
 ```promql
 sum by (namespace) (modelplane_requests_running{deployment="qwen3-8b"})
   + sum by (namespace) (modelplane_requests_waiting{deployment="qwen3-8b"})
-  - sum by (namespace) (modelplane_frontend_requests_active{service="qwen3-8b"})
+  - sum by (namespace) (modelplane_frontend_requests_active{service="ml-team/qwen3-8b"})
 ```
 
 Each series is summed on its own, so an engine missing one of them for a scrape,

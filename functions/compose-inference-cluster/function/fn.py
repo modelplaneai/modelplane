@@ -166,7 +166,8 @@ _LABEL_CLUSTER = "modelplane.ai/cluster"
 # ModelReplica, ModelRoute or ModelCache on the cluster. The name and label are a
 # cross-function contract with compose-model-replica, compose-model-route and
 # compose-model-cache, whose objects land there, and with both gateways'
-# listeners, which select routes by the label.
+# listeners, which select routes by the label. compose-serving-stack's collector
+# also reads the team namespace back out of the name.
 _NS_PREFIX = "mp"
 _NS_LABEL = "modelplane.ai/namespace"
 
