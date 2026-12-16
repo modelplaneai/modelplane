@@ -80,6 +80,7 @@ spec:
                 - "--model=Qwen/Qwen3-8B"
                 - "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
                 - "--load-format=runai_streamer"
+                # vLLM's checkpoint routes release memory through sleep mode.
                 - "--enable-sleep-mode"
                 env:
                 # Hugging Face Hub clients hold TCP connections open, and a
@@ -92,15 +93,15 @@ spec:
 
 Modelplane already moves weights close to the GPUs. A ModelCache stages a model
 on ReadWriteMany storage on each cluster, and every engine pod mounts it at
-`/mnt/models`, as [modelcache.md](./modelcache.md) describes. On a Dynamo
-cluster, ModelExpress lets later pods pull weights from a peer over RDMA.
+`/mnt/models`, as [modelcache.md](./modelcache.md) describes.
 
-A cache only helps if the engine reads it quickly. Serving a 480B model from an
-EFS-backed cache, vLLM's default loader spent about 43 minutes reading weights.
-Model Streamer reads SafeTensors files with many concurrent reads and hands
-tensors to the engine as they arrive, and brings that load to minutes. vLLM and
-SGLang use it with `--load-format=runai_streamer`. Its throughput depends on
-more than 30 [environment
+A cache only helps if the engine reads it quickly. From an EFS-backed cache,
+vLLM's default loader reads a large model's weights in tens of minutes. Model
+Streamer reads SafeTensors files with many concurrent reads and hands tensors to
+the engine as they arrive, and brings that load to minutes. Modelplane's
+ModelCache docs recommend it on EFS. vLLM and SGLang use it with
+`--load-format=runai_streamer`. Its throughput depends on more than 30
+[environment
 variables](https://github.com/dsx-ai-factory/model-streamer/blob/main/docs/src/env-vars.md),
 whose right values depend on the storage, not the model. Today each ML team
 finds them by trial and error.
@@ -146,14 +147,9 @@ Modelplane keeps Model Streamer settings measured on each kind of storage, keyed
 by the CSI provisioner of the cache's StorageClass. The cluster agent reports
 the provisioner in the InferenceCluster's `status.cache.provisioner`. Modelplane
 sets the matching settings as env on every engine container that references a
-ModelCache on that cluster.
-
-The settings start with the EFS concurrency Modelplane's ModelCache docs
-recommend:
-
-| Provisioner | Settings |
-|---|---|
-| `efs.csi.aws.com` | `RUNAI_STREAMER_CONCURRENCY=16` |
+ModelCache on that cluster. They start with `RUNAI_STREAMER_CONCURRENCY=16` for
+`efs.csi.aws.com`, the concurrency Modelplane's ModelCache docs recommend on
+EFS.
 
 Model Streamer's benchmark and sweep tools measure the rest, starting with
 Filestore. Storage with no measured settings gets none, and engines load as they
@@ -161,12 +157,16 @@ do today. Only Model Streamer reads these variables, so other engines ignore
 them. An env var in the engine's template overrides Modelplane's. vLLM's
 `--model-loader-extra-config` overrides the concurrency and memory limit.
 
-### Opting an engine in
+### Opting an engine into checkpoints
 
-An engine opts in with a `checkpoint` block. Its `method` says how to checkpoint
-and restore the engine, and `Snapshot` is the only method today. The sibling
-`snapshot` block says how to prepare the engine for a checkpoint and resume it,
-and `snapshot: {}` is enough:
+A restored engine doesn't load weights at all, so streamer settings speed up
+only the pods that start cold. Checkpoints speed up the rest.
+
+An engine opts in with a `checkpoint` block. Its required `method` says how to
+checkpoint and restore the engine, and `Snapshot` is the only method today. The
+engine picks the method because each method's settings describe the engine. The
+sibling `snapshot` block says how to prepare the engine for a checkpoint and
+resume it, and `snapshot: {}` is enough:
 
 - `preCheckpoint` is a request Modelplane sends the engine in the capture pod
   once it's ready.
@@ -176,12 +176,9 @@ and `snapshot: {}` is enough:
 
 The last two are Snapshot's own types, passed through unchanged with Snapshot's
 schema, pinned to the version Modelplane installs. An engine without checkpoint
-routes uses `snapshot: {}`, and its checkpoint includes its KV cache.
-
-The method is the engine's choice because its settings are. Another method takes
-other settings: GKE's Pod snapshots, for one, run under GKE Sandbox and take
-their own snapshot policy. The ML team writes those settings next to the engine
-command they describe.
+routes uses `snapshot: {}`, and its checkpoint includes its KV cache. An engine
+that opts in must close its network connections before it's checkpointed. The
+example reads the model offline for that reason.
 
 Snapshot restores single-node engines. An engine with more than one member
 starts cold, and the replica's status says so.
@@ -200,8 +197,7 @@ metadata:
 spec:
   checkpoint:
     method: Snapshot
-    snapshot:
-      storageClassName: efs-sc
+    snapshot: {}
   cluster:
     source: Existing
     existing:
@@ -213,7 +209,7 @@ spec:
 
 Snapshot runs a privileged agent on every GPU node and needs a recent driver,
 container runtime and GPU Operator. It stages each checkpoint in the node's
-memory. A GPU node needs that memory on top of what its engine uses. The
+memory. A GPU node needs memory for that on top of what its engine uses. The
 InferenceCluster's `CheckpointReady` condition reports whether the agent runs on
 the cluster's GPU nodes.
 
@@ -224,44 +220,40 @@ everywhere else.
 
 ### Capture
 
-A snapshot belongs to one version of an engine on one cluster. Its key is a hash
-of the engine's pod spec, without metadata and without Modelplane's streamer
-settings, with the image resolved to its digest. Every replica on the cluster
-with the same key shares one snapshot.
-
-Modelplane composes one EngineSnapshot per cluster and key. It's an internal
-resource that every replica with the key references, and it creates the capture
-and keeps the snapshot. When an EngineSnapshot has no ready snapshot, Modelplane
-composes a `SnapshotJob` from the engine's pod template, on a pool the engine
-runs on. The job runs one more copy of the engine. A small helper container
-sends the `preCheckpoint` request once the engine is ready. Snapshot waits for
-the readiness probe, checkpoints the engine into a `PodSnapshot` and ends the
-copy. For those minutes the job uses one copy's GPUs. On a full pool it waits,
-and the engine's pods keep starting cold. Modelplane deletes an EngineSnapshot
-once no replica references it.
-
-The `PodSnapshotContent` records the node it checkpointed, including its driver,
-kernel and GPU. Snapshot's own restore key
+A snapshot belongs to one version of an engine on one kind of node. Its key
+combines the engine's pod spec, with the image resolved to its digest, and the
+driver, kernel, GPU and CPU of the pool's nodes, which GPU Operator and Node
+Feature Discovery publish as node labels. These are what Snapshot compares
+before it restores. Every replica on the cluster with the same key shares one
+snapshot. Snapshot's own restore key
 ([ai-dynamo/snapshot#1544](https://github.com/ai-dynamo/snapshot/issues/1544))
-replaces Modelplane's hash once Snapshot publishes it.
+replaces Modelplane's once Snapshot publishes it, so the two can't disagree.
+
+For a key with no snapshot, Modelplane runs one more copy of the engine as a
+`SnapshotJob` on the pool. It sends the `preCheckpoint` request once the engine
+is ready, and Snapshot checkpoints the engine and ends the copy. For those
+minutes the capture uses one copy's GPUs. On a full pool it waits, and the
+engine's pods keep starting cold. Modelplane deletes a snapshot once no replica
+uses its key.
 
 ### Restore
 
-Once the `PodSnapshot` is ready, Modelplane renders the engine's pod template in
-Snapshot's restore form: the `nvidia.com/restore-from` annotation, the control
-volume, and a startup gate that holds the engine's probes until the restore
-completes. It also adds node affinity for the driver, kernel and GPU labels of
-the node the checkpoint ran on, which GPU Operator and Node Feature Discovery
-publish. A pod restores only on matching nodes.
+Once a snapshot is ready, Modelplane renders the engine's pod template in
+Snapshot's restore form, with node affinity for the labels in its key. The
+restore form is part of the pod template. The Deployment rolls one pod at a time
+to apply it, and each new pod restores. That's one rollout per engine version,
+and an engine with one copy is down for one restore. From then on, a scale-out,
+a pod replaced after a node failure and a pod rescheduled after a drain all
+restore.
 
-The Deployment rolls one pod at a time, and each new pod restores. An engine
-with one copy is down for one restore. From then on, a scale-out, a pod replaced
-after a node failure and a pod rescheduled after a drain all restore.
+Upgrading a pool's nodes changes their labels and so the key. Pods restore on
+nodes that still match, and the upgraded nodes get a snapshot of their own.
 
-When an engine's restores fail, or its pool has no node matching the checkpoint
-after an upgrade, Modelplane marks the checkpoint `Failed`, renders the cold
-template again and captures a new snapshot. An engine that exits in a restored
-pod crash-loops, since Snapshot doesn't yet restore a restarted container
+When restores for a key fail, Modelplane marks its checkpoint `Failed` and
+renders the cold template again. It doesn't capture that key again, so a failure
+can't loop. A new engine version or a node change makes a new key, which
+captures afresh. An engine that exits in a restored pod crash-loops, since
+Snapshot doesn't yet restore a restarted container
 ([ai-dynamo/snapshot#884](https://github.com/ai-dynamo/snapshot/pull/884)), and
 a Deployment doesn't replace a crash-looping pod. Someone must delete the pod.
 
@@ -282,12 +274,14 @@ status:
 ### Security
 
 A checkpoint contains the engine's process memory, including any token in its
-environment, and Snapshot doesn't encrypt it. The snapshot store is on the same
-storage as the model cache. vLLM serves its checkpoint routes on the engine's
-port without authentication, so any client with network access to the port can
-pause the engine.
-[ai-dynamo/snapshot#850](https://github.com/ai-dynamo/snapshot/issues/850)
-tracks an API key for those routes.
+environment, and Snapshot doesn't encrypt it. Modelplane keeps checkpoints in
+the cluster's own store and never copies them off the cluster.
+
+vLLM serves its checkpoint routes on the engine's port without authentication,
+so any client with network access to the port can pause the engine. Modelplane's
+gateway doesn't forward `/checkpoint/` paths to an engine that opts in. Snapshot
+tracks an API key for those routes in
+[ai-dynamo/snapshot#850](https://github.com/ai-dynamo/snapshot/issues/850).
 
 ## Future improvements
 
@@ -297,9 +291,9 @@ gang, with the same `checkpoint` block.
 
 **Restore without a rollout.** Snapshot is adding a pod admission webhook
 ([ai-dynamo/snapshot#892](https://github.com/ai-dynamo/snapshot/pull/892)). If
-it picked the snapshot for a pod by key at admission, Modelplane would stop
-editing the engine's template, and nothing would roll out when a snapshot
-becomes ready.
+Snapshot's own webhook picked the snapshot for a pod by key at admission,
+Modelplane would stop editing the engine's template, and nothing would roll out
+when a snapshot becomes ready.
 
 **Snapshots across clusters.** A snapshot store in object storage could serve
 every cluster with matching hardware, once Snapshot can import a snapshot into
@@ -317,12 +311,12 @@ for model delivery rather than in this one.
 ### Choose the method per cluster or pool
 
 An InferenceCluster or InferenceClass could choose the method, and engines would
-carry method-neutral hooks. The platform team would pick the method once, and a deployment would restore with whatever its pool supports. But the
-settings a method needs describe the engine, as vLLM's checkpoint routes do, and
-each method needs different ones. Dynamo configures checkpoints on each
-component of a deployment, Modal on each function, and AWS Lambda SnapStart on
-each function. The cluster says which method it supports, and the engine says which one it
-uses.
+carry method-neutral hooks. The platform team would pick the method once, and a
+deployment would restore with whatever its pool supports. But each method needs
+different settings, and they describe the engine. Snapshot needs the engine's
+checkpoint routes, and GKE's Pod snapshots need the pod to run under GKE Sandbox
+with a snapshot policy. Dynamo configures checkpoints on each component of a
+deployment, Modal on each function, and AWS Lambda SnapStart on each function.
 
 ### Let Snapshot pick the snapshot
 
@@ -330,8 +324,7 @@ Snapshot could match each pod to a snapshot by key when its container starts,
 and call a `preCheckpoint` hook itself. Modelplane would only declare the engine
 restorable. Snapshot's lifecycle hooks design lists preparing the application
 for capture as a non-goal, and no Snapshot proposal matches pods by key at
-container start. Modelplane picks the snapshot with the key Snapshot publishes,
-as Run:ai and Dynamo do.
+container start. Modelplane picks the snapshot itself, as Run:ai and Dynamo do.
 
 ### Add the restore annotation at pod admission
 
