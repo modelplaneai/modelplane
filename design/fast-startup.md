@@ -15,10 +15,10 @@ same state.
 
 I propose speeding up both phases.
 
-- **Weights.** An InferenceCluster's cache configuration lists the
-  [Model Streamer](https://github.com/dsx-ai-factory/model-streamer) settings
-  that suit its storage. Modelplane sets them on every engine that references a
-  ModelCache, and an engine uses them when it loads with `runai_streamer`.
+- **Weights.** Modelplane knows which storage backs each cluster's ModelCache,
+  and sets [Model Streamer](https://github.com/dsx-ai-factory/model-streamer)
+  settings measured on that storage on every engine that references a
+  ModelCache. An engine uses them when it loads with `runai_streamer`.
 - **Startup.** On a cluster with
   [Snapshot](https://github.com/ai-dynamo/snapshot) installed, Modelplane
   checkpoints an engine that opts in once it's ready, GPU memory included.
@@ -127,11 +127,37 @@ Multi-node engines start cold as they do today.
 
 ## Proposal
 
-### Streamer settings on the cluster
+### Streamer settings from the storage
 
-The cache block of an InferenceCluster gains `loaderEnv`, a list of environment
-variables Modelplane sets on every engine container that references a ModelCache
-on that cluster:
+Modelplane keeps Model Streamer settings measured on each kind of storage, keyed
+by the CSI provisioner of the cache's StorageClass. Modelplane knows the
+provisioner of storage it provisions, and the cluster agent reports it for an
+existing cluster in `status.cache.provisioner`. Modelplane sets the matching
+settings as env on every engine container that references a ModelCache on that
+cluster.
+
+The settings start with the EFS concurrency Modelplane's ModelCache docs
+recommend:
+
+| Provisioner | Settings |
+|---|---|
+| `efs.csi.aws.com` | `RUNAI_STREAMER_CONCURRENCY=16` |
+
+Model Streamer's benchmark and sweep tools measure the rest, starting with
+Filestore. Storage with no measured settings gets none, and engines load as they
+do today.
+
+Only Model Streamer reads these variables. Setting them on every engine is safe,
+as setting the ModelExpress variables is on a Dynamo cluster. An engine on a
+Dynamo cluster that loads with ModelExpress pulls weights from peers instead,
+and ignores them. An ML team can still override a value for one model. An env
+var in the engine's template overrides Modelplane's, and vLLM's
+`--model-loader-extra-config` overrides both, because vLLM writes it into the
+environment.
+
+### Checkpoint and restore with Snapshot
+
+An InferenceCluster opts into Snapshot with a `snapshot` block:
 
 ```yaml
 apiVersion: modelplane.ai/v1alpha1
@@ -149,30 +175,10 @@ spec:
         name: eks-us-east-kubeconfig
       cache:
         storageClassName: efs-sc
-        # The EFS concurrency Modelplane's ModelCache docs recommend.
-        # Engines that load with runai_streamer read it. Others ignore it.
-        loaderEnv:
-        - name: RUNAI_STREAMER_CONCURRENCY
-          value: "16"
 ```
 
-Only Model Streamer reads these variables. Setting them on every engine is safe,
-as setting the ModelExpress variables is on a Dynamo cluster. An ML team can
-still override a value for one model. An env var in the engine's template
-overrides `loaderEnv`, and vLLM's `--model-loader-extra-config` overrides both,
-because vLLM writes it into the environment.
-
-For storage Modelplane provisions itself, such as Filestore on GKE, Modelplane
-sets `loaderEnv` to values measured on that storage with Model Streamer's
-benchmark tools. On an existing cluster the platform team sets them. An engine
-on a Dynamo cluster that loads with ModelExpress pulls weights from peers
-instead, and ignores them.
-
-### Checkpoint and restore with Snapshot
-
-An InferenceCluster opts into Snapshot with the `snapshot` block shown above.
 Modelplane installs one Snapshot per cluster, with its store on ReadWriteMany
-storage.  A checkpoint contains the engine's process memory, including any token
+storage. A checkpoint contains the engine's process memory, including any token
 in its environment, so Modelplane limits the store's `allowedNamespaces` to the
 namespaces it serves engines in.
 
@@ -224,8 +230,8 @@ version.
 Snapshot also doesn't yet restore a container that restarts inside a restored
 pod ([ai-dynamo/snapshot#884](https://github.com/ai-dynamo/snapshot/pull/884)).
 An engine that exits in a restored pod crash-loops, and a Deployment doesn't
-replace a crash-looping pod. That pod serves nothing until someone deletes it.
-A cold pod restarts its engine in place.
+replace a crash-looping pod. That pod serves nothing until someone deletes it. A
+cold pod restarts its engine in place.
 
 The ModelReplica's status reports each engine's snapshot. Here a two-node engine
 asked for one:
@@ -258,7 +264,7 @@ has a ready snapshot for the engine. A new replica there starts warm.
 
 **Streaming from object storage.** Model Streamer reads S3, GCS and Azure Blob
 Storage directly. A ModelCache source could reference a bucket that engines
-stream from, with no staging, using the same `loaderEnv`.
+stream from directly, with settings measured on that object store.
 
 ## Alternatives considered
 
@@ -289,12 +295,14 @@ checkpoint flag and hooks itself. Engines change their checkpoint flags and
 routes between releases, and Modelplane would trail each one. The ML team
 already writes the engine command, and the `snapshot` block sits beside it.
 
-### Typed streamer fields
+### A streamer settings field on the cluster
 
-Modelplane could validate typed fields, such as `concurrency` and `queueDepth`,
-in place of `loaderEnv`. Typed fields would trail Model Streamer by a release,
-since it adds variables between releases. An env list passes through what the
-platform team measured.
+The InferenceCluster's cache configuration could list the streamer env, and the
+platform team would set it. The cache configuration exists only for an existing
+cluster. A cluster Modelplane provisions would have no place for it, and every
+platform team on the same storage would measure the same values. Settings keyed
+by provisioner serve every cluster on that storage. A team that needs other
+values sets them in the engine's env.
 
 ### Get Snapshot from Dynamo
 
