@@ -45,8 +45,8 @@ spec:
       - name: qwen3-8b
         copies: 4
         # Checkpoint this engine once it's ready, and restore later pods from
-        # the checkpoint. vLLM's checkpoint routes say when it's safe to
-        # checkpoint, and resume it after a restore.
+        # the checkpoint. The hooks are optional. vLLM's checkpoint routes
+        # say when it's safe to checkpoint, and resume it after a restore.
         snapshot:
           checkpointReadinessProbe:
             httpGet:
@@ -109,21 +109,23 @@ Snapshot checkpoints a running GPU pod's process, CPU memory and GPU memory with
 [CRIU](https://criu.org) and `cuda-checkpoint`, and restores it into a new pod
 on any node with the same GPU model and driver. It provides the checkpoint and
 restore primitives and leaves to its integrator which pods to checkpoint, when,
-and which pods restore. NVIDIA Run:ai and Dynamo integrate it today. Modelplane
-knows each engine's pod template, the pool it runs on and when its pods become
-ready, which is what an integrator needs.
+and which pods restore. NVIDIA Run:ai and Dynamo integrate it today. A Dynamo
+deployment turns it on per component, and Dynamo's operator captures and
+restores that component's pods. Modelplane knows each engine's pod template, the
+pool it runs on and when its pods become ready, which is what an integrator
+needs on a cluster without Dynamo.
 
 ## Goals
 
 - An engine loading from a ModelCache uses streamer settings tuned to its
   cluster's storage, with no tuning by the ML team.
-- A single-node engine that opts in restores later pods from a checkpoint.
+- A single-node engine that opts in restores later pods from a checkpoint, on
+  either serving stack.
 - The same ModelDeployment works on a cluster without Snapshot or without
   tuned streamer settings.
 - Modelplane never rewrites an engine's command or picks its loader.
 
-Snapshot doesn't cover multi-node engines, or engines on Dynamo clusters, which
-start cold as they do today.
+Multi-node engines start cold as they do today.
 
 ## Proposal
 
@@ -164,27 +166,35 @@ because vLLM writes it into the environment.
 
 For storage Modelplane provisions itself, such as Filestore on GKE, Modelplane
 sets `loaderEnv` to values measured on that storage with Model Streamer's
-benchmark tools. On an existing cluster the platform team sets them.
+benchmark tools. On an existing cluster the platform team sets them. On a Dynamo
+cluster, later pods load weights from peers through ModelExpress, so the
+streamer settings speed up only the first pods.
 
 ### Checkpoint and restore with Snapshot
 
 An InferenceCluster opts into Snapshot with the `snapshot` block shown above.
-Modelplane installs Snapshot's chart with the cluster's serving stack, and puts
-its snapshot store on ReadWriteMany storage. A checkpoint contains the engine's
-process memory, including any token in its environment, so Modelplane limits the
-store's `allowedNamespaces` to the namespaces it serves engines in.
+Modelplane installs one Snapshot per cluster, with its store on ReadWriteMany
+storage. On a Dynamo cluster it also turns on the Dynamo operator's checkpoint
+support, which uses that install. A checkpoint contains the engine's process
+memory, including any token in its environment, so Modelplane limits the store's
+`allowedNamespaces` to the namespaces it serves engines in.
 
-An engine opts in with a `snapshot` block that contains Snapshot's own lifecycle
-hooks: a `checkpointReadinessProbe` saying when the engine is safe to
-checkpoint, and a `postRestore` action that resumes it. Modelplane passes both
-through unchanged. An engine that writes Snapshot's sentinel files instead of
-serving HTTP routes sets `file` in place of `httpGet` and `httpPost`.
+An engine opts in with a `snapshot` block. `snapshot: {}` is enough. The block
+can also contain Snapshot's own lifecycle hooks: a `checkpointReadinessProbe`
+saying when the engine is safe to checkpoint, and a `postRestore` action that
+resumes it. Without a probe, Snapshot checkpoints once the container is Ready.
+An engine that writes Snapshot's sentinel files instead of serving HTTP routes
+sets `file` in place of `httpGet` and `httpPost`.
 
-Snapshot applies to an engine with one member, on a cluster whose `stack` is
-`Standard` and that installs Snapshot. Elsewhere Modelplane ignores the block,
-and reports why in the replica's status.
+Snapshot applies to an engine with one member, on a cluster that installs
+Snapshot. Elsewhere Modelplane ignores the block, and reports why in the
+replica's status. Each serving stack restores in its own way, and a
+ModelDeployment that spans both stacks restores on each.
 
-The engine's life on a cluster then goes like this.
+#### On a Standard cluster
+
+Modelplane passes the hooks to Snapshot unchanged. The engine's life on a
+cluster goes like this.
 
 1. Modelplane composes the engine's Deployment as it does today, and its pods
    start cold.
@@ -198,21 +208,37 @@ The engine's life on a cluster then goes like this.
    template in Snapshot's restore shape: the `nvidia.com/restore-from`
    annotation, the control volume, and a startup gate that holds the engine's
    probes until the restore completes. The Deployment rolls, one pod at a
-   time, and each new pod restores.
+   time, and each new pod restores. An engine with one copy is down for one
+   restore.
 4. Every pod the Deployment creates after that restores: scale-out, a pod
    replaced after a node failure, and a pod rescheduled after a drain.
 
-The snapshot belongs to one version of the engine on one pool. Modelplane names
-it for a hash of the engine's pod template and the pool, so an edit to the
-template, or a move to a pool with different GPUs, captures a new one, and pods
-start cold until it's ready. Modelplane deletes a version's snapshot once no pod
-of that version remains.
+The snapshot belongs to one version of the engine on one pool, and every replica
+on that pool shares it. Modelplane names it for a hash of the engine's pod spec,
+without its metadata, and the pool. An edit to the template, or a move to a pool
+with different GPUs, captures a new one. Pods start cold until it's ready.
+Modelplane deletes a version's snapshot once no pod of that version remains.
 
 A restore that fails falls back to a cold start. Snapshot's agent runs the
 container's own command in the same pod. The pod comes up as it would without
 Snapshot. That covers a node whose driver differs from the one the checkpoint
 ran on. A restored engine that later exits starts again cold, from its own
 command, in the same pod.
+
+#### On a Dynamo cluster
+
+Each engine is a component of the replica's Dynamo deployment. Modelplane sets
+the component's `experimental.checkpoint.enabled` with `startupPolicy:
+Immediate`, and Dynamo's operator does the rest. Pods start cold while the
+capture runs, and only pods created after it restore, without restarting the
+running ones. Dynamo's own engine wrapper decides when vLLM or SGLang is safe to
+checkpoint, so Dynamo ignores the hooks.
+
+Dynamo names a checkpoint for its Dynamo deployment, and Modelplane composes one
+per replica. So each replica on a Dynamo cluster captures its own snapshot, at
+the cost of one copy's GPUs per replica.
+
+#### Status
 
 The ModelReplica's status reports each engine's snapshot. Here a two-node engine
 asked for one:
@@ -283,11 +309,11 @@ in place of `loaderEnv`. Typed fields would trail Model Streamer by a release,
 since it adds variables between releases. An env list passes through what the
 platform team measured.
 
-### Get Snapshot from Dynamo
+### Get Snapshot only from Dynamo
 
-Dynamo integrates Snapshot, and a Dynamo cluster gets it from there. A Standard
-cluster composes Deployments, and has no Dynamo deployment to integrate it.
-Snapshot's `SnapshotJob` and restore annotation do the checkpoint and restore
-work, so Modelplane composes Snapshot's own objects and rebuilds none of its
-machinery. Requiring Dynamo would leave Standard clusters starting every pod
-cold.
+Modelplane could restore engines only on Dynamo clusters, where Dynamo already
+integrates Snapshot. A Standard cluster composes Deployments, and has no Dynamo
+deployment to integrate it. Snapshot's `SnapshotJob` and restore annotation do
+the checkpoint and restore work, so on Standard Modelplane composes Snapshot's
+own objects and rebuilds none of its machinery. Requiring Dynamo would leave
+Standard clusters starting every pod cold.
