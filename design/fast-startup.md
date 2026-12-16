@@ -1,0 +1,299 @@
+# Fast engine startup
+
+**Status:** Draft
+**Date:** December 2026
+**Author:** Dennis Ramdass
+
+This document proposes two ways to cut the time a new engine pod takes to serve
+its first request. Model Streamer loads weights faster from a ModelCache, and
+Snapshot restores an engine that's already started instead of starting it
+again. It builds on [modelcache.md](./modelcache.md).
+
+## Summary
+
+A new engine pod spends minutes before it can answer a request. It reads the
+model's weights into GPU memory, then initializes the engine: CUDA context,
+kernel autotuning, CUDA graph capture, KV cache sizing. Every new pod pays that
+cost again, though every pod of an engine does the same work and ends in the
+same state.
+
+This design speeds up both phases.
+
+- **Weights.** An InferenceCluster's cache configuration lists the
+  [Model Streamer](https://github.com/dsx-ai-factory/model-streamer) settings
+  that suit its storage. Modelplane sets them on every engine that references a
+  ModelCache, and an engine uses them when it loads with `runai_streamer`.
+- **Startup.** On a cluster with
+  [Snapshot](https://github.com/ai-dynamo/snapshot) installed, Modelplane
+  checkpoints an engine that opts in once it's ready, GPU memory included. Later pods of
+  that engine restore the checkpoint in seconds instead of starting cold.
+
+The ML team opts in on the engine, with the loader in its command and a
+`snapshot` block that says how to checkpoint it:
+
+```yaml
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: qwen3-8b
+  namespace: ml-team
+spec:
+  replicas: 2
+  template:
+    spec:
+      modelCacheRef:
+        name: qwen3-8b
+      engines:
+      - name: qwen3-8b
+        copies: 4
+        # Checkpoint this engine once it's ready, and restore later pods from
+        # the checkpoint. vLLM's checkpoint routes say when it's safe to
+        # checkpoint, and resume it after a restore.
+        snapshot:
+          checkpointReadinessProbe:
+            httpGet:
+              path: /checkpoint/status
+              port: 8000
+          postRestore:
+            httpPost:
+              path: /checkpoint/restore
+              port: 8000
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 1
+              selectors:
+              - cel: |
+                  device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("20Gi")) >= 0
+          template:
+            spec:
+              containers:
+              - name: engine
+                image: vllm/vllm-openai:v0.23.0
+                args:
+                - "--model=Qwen/Qwen3-8B"
+                - "--served-model-name=$(MODELPLANE_SERVED_MODEL_NAME)"
+                - "--load-format=runai_streamer"
+                - "--checkpoint-prepare-on-startup"
+                env:
+                # A checkpoint can't hold an open connection to the Hub.
+                - name: HF_HUB_OFFLINE
+                  value: "1"
+```
+
+An engine behaves as it does today on a cluster that lacks either feature. A
+pod on a cluster without Snapshot starts cold, and the streamer settings are
+inert unless the engine loads with `runai_streamer`.
+
+## Background
+
+Modelplane already moves weights close to the GPUs. A ModelCache stages a
+model on ReadWriteMany storage on each cluster, and every engine pod mounts it
+at `/mnt/models`. On a Dynamo cluster, ModelExpress lets later pods pull
+weights from a peer over RDMA.
+
+A cache only helps if the engine reads it quickly. With its default loader an
+engine reads a large model from shared file storage slowly enough that a cache
+can make startup slower than fetching the model directly. Model Streamer reads
+SafeTensors files with many concurrent reads and hands tensors to the engine as
+they arrive. vLLM and SGLang use it with `--load-format=runai_streamer`, and
+Modelplane's docs already recommend it for EFS-backed caches. Its throughput
+depends on more than 30 environment variables, for read concurrency, queue depth,
+workers per mount, I/O strategy and memory limits. The right values depend on
+the storage, which the platform team chooses, not on the model, which the ML
+team chooses. Today each ML team finds the values by trial and error.
+
+Weights are only part of the startup. After loading, the engine initializes
+CUDA, autotunes kernels, captures CUDA graphs and sizes its KV cache. That
+work is the same for every pod of an engine version on the same GPU, and it
+takes minutes for a large model. A pod pays it whenever it's created, as when an engine
+scales out or a node fails.
+
+Snapshot checkpoints a running GPU pod's process, CPU memory and GPU memory
+with CRIU and `cuda-checkpoint`, and restores it into a new pod on any node
+with the same GPU model and driver. It provides the checkpoint and restore
+primitives and leaves to its integrator which pods to checkpoint, when, and
+which pods restore. NVIDIA Run:ai and Dynamo integrate it today. Modelplane
+knows each engine's pod template, the pool it runs on and when its pods become
+ready, which is what an integrator needs.
+
+## Goals
+
+- An engine loading from a ModelCache uses streamer settings tuned to its
+  cluster's storage, with no tuning by the ML team.
+- A single-node engine that opts in restores later pods from a checkpoint.
+- The same ModelDeployment works on a cluster without Snapshot or without
+  tuned streamer settings.
+- Modelplane never rewrites an engine's command or picks its loader.
+
+Multi-node engines, and engines on Dynamo clusters, start as they do today.
+
+## Proposal
+
+### Streamer settings on the cluster
+
+The cache block of an InferenceCluster gains `loaderEnv`, a list of
+environment variables Modelplane sets on every engine container that references
+a ModelCache on that cluster:
+
+```yaml
+apiVersion: modelplane.ai/v1alpha1
+kind: InferenceCluster
+metadata:
+  name: eks-us-east
+spec:
+  cluster:
+    source: Existing
+    existing:
+      secretRef:
+        name: eks-us-east-kubeconfig
+      cache:
+        storageClassName: efs-sc
+        # Model Streamer settings for EFS. Engines that load with
+        # runai_streamer read them. Other engines ignore them.
+        loaderEnv:
+        - name: RUNAI_STREAMER_CONCURRENCY
+          value: "32"
+        - name: RUNAI_STREAMER_FS_STRATEGY
+          value: sync_buffered
+        - name: RUNAI_STREAMER_FS_QUEUE_DEPTH
+          value: "64"
+```
+
+Only Model Streamer reads these variables. Setting them on every engine is
+safe, as setting the ModelExpress variables is on a Dynamo cluster. An env
+var the engine's own template sets wins, so an ML team can still override one
+for a model that needs it.
+
+For storage Modelplane provisions itself, such as Filestore on GKE, Modelplane
+sets `loaderEnv` to values measured on that storage. Model Streamer's benchmark
+and sweep tools measure them, and the defaults change only with a new
+measurement. On an existing cluster the platform team sets them, since only
+it knows its storage.
+
+### Checkpoint and restore with Snapshot
+
+An InferenceCluster opts into Snapshot with a `snapshot` block. Modelplane
+installs Snapshot's chart as part of the cluster's serving stack, with its
+snapshot store on the cluster's ReadWriteMany StorageClass:
+
+```yaml
+spec:
+  snapshot:
+    # Omit to use the cluster's cache StorageClass.
+    storageClassName: efs-sc
+```
+
+An engine opts in with a `snapshot` block that contains Snapshot's own lifecycle
+hooks: a `checkpointReadinessProbe` saying when the engine is safe to
+checkpoint, and a `postRestore` action that resumes it. Modelplane passes both
+through unchanged. It doesn't recognize engines, so it doesn't guess them. An
+engine that writes Snapshot's sentinel files instead of serving HTTP routes
+sets `file` in place of `httpGet` and `httpPost`.
+
+Snapshot applies to an engine with one member, on a Standard cluster with
+Snapshot installed. Elsewhere Modelplane ignores the block, and reports why in
+the replica's status.
+
+The engine's life on a cluster then goes like this.
+
+1. Modelplane composes the engine's Deployment as it does today, and its pods
+   start cold.
+2. Alongside it, Modelplane composes a Snapshot `SnapshotJob` from the same
+   pod template. The job runs one more copy of the engine on the same pool,
+   waits for the checkpoint readiness probe, checkpoints it into a
+   `PodSnapshot` and exits. For those minutes it uses one copy's worth of
+   GPUs.
+3. Once the `PodSnapshot` is ready, Modelplane renders the engine's pod
+   template in Snapshot's restore shape: the `nvidia.com/restore-from`
+   annotation, the control volume, and a startup gate that holds the engine's
+   probes until the restore completes. The Deployment rolls, one pod at a
+   time, and each new pod restores.
+4. Every pod the Deployment creates after that restores: scale-out, a pod
+   replaced after a node failure, and a pod rescheduled after a drain.
+
+The snapshot belongs to one version of the engine on one pool. Modelplane
+names it for a hash of the engine's pod template and the pool, so an edit to
+the template, or a move to a pool with different GPUs, captures a new one, and
+pods start cold until it's ready. Modelplane deletes a version's snapshot once
+no pod of that version remains.
+
+A restore that fails falls back to a cold start. Snapshot's agent runs the
+container's own command in the same pod. The pod comes up as it would
+without Snapshot. That covers a node whose driver differs from the one the
+checkpoint ran on. A restored engine that later exits starts again cold, from
+its own command, in the same pod.
+
+The replica's status reports each engine's snapshot:
+
+```yaml
+status:
+  engines:
+  - name: qwen3-8b
+    snapshot:
+      phase: Ready      # Capturing, Ready, Failed or Unsupported
+      podSnapshot: qwen3-8b-7f3c9a1e
+      message: ""
+```
+
+### Streaming and restoring together
+
+A restored pod skips the weight load entirely, since its weights come back
+with its GPU memory. The streamer settings matter for the pods that start cold:
+the first pods of each engine version, and the capture itself. Faster cold
+loads mean the snapshot is ready sooner, and so do the restores that follow.
+
+## Future improvements
+
+**Multi-node engines.** Snapshot checkpoints groups of pods together with a
+`PodGroupSnapshot`. Once it restores across nodes, a LeaderWorkerSet engine can
+restore as a gang, with the same `snapshot` block.
+
+**Restore on a new cluster.** A snapshot store in object storage can serve
+every cluster whose pools share a GPU model and driver. The first pods of a
+replica on a new cluster could then restore instead of starting cold.
+
+**Snapshot-aware placement.** The scheduler could prefer a pool that already
+has a ready snapshot for the engine. A new replica there starts warm.
+
+**Streaming from object storage.** Model Streamer reads S3, GCS and Azure Blob
+Storage directly. A ModelCache source could reference a bucket that engines stream
+from, with no staging, using the same `loaderEnv`.
+
+## Alternatives considered
+
+### Add the restore annotation at pod admission
+
+NVIDIA Run:ai adds `nvidia.com/restore-from` in a mutating webhook when it
+admits each pod. The Deployment's template never changes, so the switch to
+restoring rolls no pods, and pods created before the snapshot is ready start
+cold.
+
+Modelplane doesn't run admission webhooks on workload clusters. A webhook is on
+the path of every pod creation, and needs its own certificates, availability
+and failure policy. Rendering the restore annotation, volume and startup gate into the template costs one
+rollout per engine version, and each pod in that rollout restores in seconds.
+That rollout is the cheaper of the two.
+
+### Checkpoint a serving pod
+
+Snapshot can checkpoint a running pod directly. Checkpointing quiesces the
+engine, so a serving pod would drop out of its pool for the length of the
+checkpoint. A `SnapshotJob` runs a pod that never serves, at the cost of one
+copy's GPUs for a few minutes.
+
+### Recognize engines and inject their checkpoint settings
+
+Modelplane could detect vLLM or SGLang from the image or command and add the
+checkpoint flag and hooks itself. The ML team would write less. Modelplane
+never rewrites an engine's command or picks its loader, and engines change
+their flags between releases. The ML team already writes the engine command,
+and the hooks are three lines beside it.
+
+### Typed streamer fields
+
+Modelplane could validate typed fields, such as `concurrency` and
+`queueDepth`, in place of `loaderEnv`. Typed fields would trail Model Streamer by a release, since it adds variables
+between releases. An env list passes through what the platform team measured.
