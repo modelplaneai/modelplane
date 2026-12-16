@@ -112,8 +112,8 @@ Snapshot checkpoints a running GPU pod's process, CPU memory and GPU memory with
 [CRIU](https://criu.org) and `cuda-checkpoint`, and restores it into a new pod.
 Before it restores, it compares the new pod and node with the ones it
 checkpointed, down to the image digest, kernel, CPU features, GPU model and
-count, driver, limits and mounts. It leaves the integrator to decide which pods
-to checkpoint, when, and which snapshot each new pod restores. NVIDIA Run:ai and
+count, driver, limits and mounts. The integrator chooses which pods to
+checkpoint, when, and which snapshot each new pod restores. NVIDIA Run:ai and
 Dynamo integrate it this way today.
 
 Engines are converging on one HTTP contract for a checkpoint, described in
