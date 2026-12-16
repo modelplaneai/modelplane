@@ -18,9 +18,9 @@ Face's cache layout. Engine pods mount the claim at `/mnt/models`, and
 Modelplane points `HF_HUB_CACHE` at it. An engine loads the model by the same
 repository ID as it would with no cache, as in `vllm serve
 Qwen/Qwen3-Coder-480B-A35B-Instruct`. The fleet scheduler places replicas only
-on clusters the cache stages to. A multi-node engine needs a cache, because
-every pod in its gang must load the same weights, and uncoordinated downloads
-tear files and hit rate limits.
+on clusters the cache stages to. Without a cache, every pod of a multi-node
+engine downloads the same weights, hundreds of GB each, and the downloads hit
+Hugging Face's rate limits.
 
 That assumes the weights come from Hugging Face, and that every cluster can
 reach it. A team that fine-tunes a model often keeps the result in its own
@@ -34,8 +34,8 @@ hydration Jobs can't reach PyPI or Hugging Face. Without a cache, it has no
 supported way to run a model that spans nodes.
 
 Even with internet access, a cached model depends on Hugging Face at startup.
-One user's engine, loading from a ModelCache, still checked the remote
-repository when it started:
+An engine loading from a ModelCache still checks the remote repository when it
+starts, for every model and user. vLLM logs:
 
 ```text
 No consolidated.safetensors.index.json found in remote
@@ -90,8 +90,8 @@ kind: PersistentVolume
 metadata:
   name: qwen3-coder-weights
   labels:
-    # The namespace whose caches may bind this volume.
-    modelplane.ai/namespace: ml-team
+    # Marks the volume as one a ModelCache may bind.
+    modelplane.ai/model-cache: "true"
 spec:
   capacity:
     storage: 1100Gi
@@ -209,9 +209,10 @@ place, and no other claim can bind it until someone clears the `claimRef`.
 The cache reads the named volume on each cluster its selector matches, and
 matches the cluster only where the volume passes four checks:
 
-- **It's labelled for the cache's namespace.** Its `modelplane.ai/namespace`
-  label, the label Modelplane already puts on mirrored namespaces, names the
-  cache's namespace, so one team's cache can't bind another team's volume.
+- **It's labelled as a ModelCache volume.** Its `modelplane.ai/model-cache`
+  label is `"true"`, so a cache can't bind an arbitrary volume by mistake, and
+  the platform team can list its weight volumes by label. Any namespace's cache
+  can bind it, as any claim can bind a pre-provisioned volume in Kubernetes.
 - **Its reclaim policy is `Retain`.** `Delete` and `Recycle` would remove the
   weights when the cache goes.
 - **Replicas on many nodes can mount it.** Its access modes include
@@ -349,6 +350,14 @@ editable.
 
 ## Future improvements
 
+Modelplane could create the volumes a `PersistentVolume` cache binds, from
+volumes an InferenceCluster lists for its cluster, so the platform team doesn't
+create one on each cluster by hand. It would still not fill them.
+
+A `HuggingFace` cache could also stage the other repositories its engine
+reads, such as a separate tokenizer. With every file in the cache, Modelplane
+could set `HF_HUB_OFFLINE=1` for every source.
+
 Each later source adds an enum value and a sibling object, as
 `PersistentVolume` does, and presents the same cache tree.
 
@@ -376,6 +385,15 @@ storage don't each need an enum value. Its hydration Job would need an image
 with the store's tools, and would authenticate with the cache's `authSecret`.
 
 ## Alternatives considered
+
+### Limit a volume to one namespace
+
+A label that specifies a namespace could let only that namespace's caches bind
+a volume, so one team's cache can't take another team's weights. It would make a
+cluster-scoped object act namespaced, which Kubernetes doesn't do for
+pre-provisioned volumes. A volume the wrong cache binds is visible in its
+`claimRef` and the cache's status, so the limit can come later if that happens
+in practice.
 
 ### Member template volumes
 
