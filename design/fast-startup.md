@@ -182,9 +182,11 @@ spec:
 ```
 
 Snapshot runs a privileged agent on every GPU node and needs a recent driver,
-container runtime and GPU Operator. The InferenceCluster's `SnapshotReady`
-condition reports whether the agent runs on the cluster's GPU nodes. Removing
-the `snapshot` block uninstalls Snapshot, and engines start cold.
+container runtime and GPU Operator. It stages each checkpoint in the node's
+memory. A GPU node needs that memory on top of what its engine uses. The
+InferenceCluster's `SnapshotReady` condition reports whether the agent runs on
+the cluster's GPU nodes. Removing the `snapshot` block uninstalls Snapshot, and
+engines start cold.
 
 ### Opting an engine in
 
@@ -289,8 +291,10 @@ another cluster. The scheduler could then prefer clusters and pools that already
 have a ready snapshot.
 
 **Streaming from object storage.** Model Streamer reads S3, GCS and Azure Blob
-Storage directly. A ModelCache source could reference a bucket that engines
-stream from directly, with settings measured on that object store.
+Storage directly. Engines could read weights from a bucket instead of a staged
+cache, with settings measured on that object store. That changes how every
+engine loads its weights, not only fast-starting ones, so it belongs in a design
+for model delivery rather than in this one.
 
 ## Alternatives considered
 
