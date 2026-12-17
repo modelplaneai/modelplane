@@ -339,10 +339,12 @@ gang, with the same `checkpoint` block.
 pod's snapshot by key, Modelplane stops rendering the restore annotation, and
 nothing rolls out when a snapshot becomes ready.
 
-**Snapshot's own key.** Once Snapshot publishes the key it restores by
-([ai-dynamo/snapshot#1547](https://github.com/ai-dynamo/snapshot/pull/1547)),
-Modelplane uses it in place of its own, so the two can't disagree about which
-pods a snapshot fits.
+**Snapshot's own key.** Snapshot's restore key
+([ai-dynamo/snapshot#1547](https://github.com/ai-dynamo/snapshot/pull/1547))
+reads CPU flags as `/proc/cpuinfo` spells them, which Modelplane can't read from
+node labels. Once Snapshot's node agent labels each node with its part of the
+key, Modelplane uses that key in place of its own, so the two can't disagree
+about which pods a snapshot fits.
 
 **Snapshots across clusters.** Once Snapshot can import a snapshot into another
 cluster, a store in object storage could serve every cluster with matching
