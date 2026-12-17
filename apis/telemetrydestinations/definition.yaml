@@ -55,7 +55,10 @@ spec:
                   properties:
                     name:
                       type: string
-                      maxLength: 63
+                      # A sink with a secretRef composes an Object keyed and
+                      # labelled collector-secret-<name>, and a label value
+                      # can't be longer than 63 characters.
+                      maxLength: 46
                       pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                       description: >-
                         This sink's name, unique within the destination. It
