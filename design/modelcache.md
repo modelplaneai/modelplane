@@ -10,8 +10,9 @@ workload-cluster storage. It builds on the base design in [design.md](./design.m
 ## Summary
 
 A ModelCache stages a model artifact on workload-cluster storage as a
-first-class resource. Modelplane composes a ReadWriteMany PVC on each matched
-cluster and hydrates it from the configured source. ModelDeployments reference
+first-class resource. For a `HuggingFace` source, Modelplane composes a
+ReadWriteMany PVC on each matched cluster and hydrates it. Other sources work
+as [modelcache-sources.md](./modelcache-sources.md) describes. ModelDeployments reference
 a cache via `spec.modelCacheRef.name`; the cache's PVC is mounted into every
 worker pod automatically.
 
@@ -30,8 +31,8 @@ spec:
     sizeGiB: 1500
 ```
 
-The cache is mounted at `/mnt/models` on every consuming pod, staged in the
-layout its source uses — for HuggingFace, HuggingFace's own cache layout.
+The cache is mounted at `/mnt/models` on every consuming pod, staged in
+HuggingFace's cache layout whatever its source.
 Modelplane points the engine's `HF_HUB_CACHE` at the mount, so the engine's model
 arg names the model exactly as it would without a cache (`--model=<repo>`) and
 resolves to the staged weights. The path is fixed rather than configurable, and
@@ -47,10 +48,12 @@ variant a user wants is always explicit. `HuggingFace` is the only value today;
 each source declares its own fields, including capacity when the source uses
 central storage. Future sources add an enum value and a sibling object:
 `Dragonfly` would distribute the artifact to per-node local caches via P2P with
-no shared PVC (no `sizeGiB`, since there's no central storage); `S3` would
-mirror the `huggingFace` shape with a different fetch protocol; `OCI` would pull
-a bundled OCI artifact into the PVC, which is where NVIDIA NIM-style prepackaged
-engine+weights bundles fit.
+no shared PVC (no `sizeGiB`, since there's no central storage).
+[modelcache-sources.md](./modelcache-sources.md) proposes sources for storage
+the organization controls: an existing PersistentVolume, an OCI registry, and
+object stores. An `OCI` source mounts on the node rather than pulling into the
+PVC, and `ObjectStore` mirrors the `huggingFace` shape with a different fetch
+command.
 
 ## Multi-node
 
