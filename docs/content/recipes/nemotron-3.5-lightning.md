@@ -36,6 +36,10 @@ platform side first, then the ML side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/nemotron-3.5-lightning/inference-class-nebius.yaml" >}}
 
 {{< manifests "recipes/nemotron-3.5-lightning/inference-cluster-nebius.yaml" >}}

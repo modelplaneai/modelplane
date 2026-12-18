@@ -1,0 +1,25 @@
+# One FleetScheduler per region. Each selects its own clusters and its own
+# namespaces, so no cluster has two schedulers and no replica has two.
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: us-east
+spec:
+  clusterSelector:
+    matchLabels:
+      modelplane.ai/region: us-east
+  namespaceSelector:
+    matchLabels:
+      region: us-east
+---
+apiVersion: modelplane.ai/v1alpha1
+kind: FleetScheduler
+metadata:
+  name: us-west
+spec:
+  clusterSelector:
+    matchLabels:
+      modelplane.ai/region: us-west
+  namespaceSelector:
+    matchLabels:
+      region: us-west

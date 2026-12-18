@@ -10,8 +10,11 @@ spec:
   architectures: [amd64, arm64]
   # The ModelDeployment XRD configures the scale subresource, which XRDs only
   # support from v2.3 (https://github.com/crossplane/crossplane/pull/7004).
+  # The FleetScheduler, and the functions that read ModelReplicaBindings, rely
+  # on Crossplane running them again when a resource they require changes,
+  # which it does from v2.4.
   crossplane:
-    version: '>=v2.3.0'
+    version: '>=v2.4.0'
   schemas:
     languages: [python]
   functions:
@@ -19,10 +22,6 @@ spec:
     tarball:
       name: compose-aks-cluster
       pathPrefix: _output/functions/compose-aks-cluster
-  - source: Tarball
-    tarball:
-      name: compose-capacity-reservation
-      pathPrefix: _output/functions/compose-capacity-reservation
   - source: Tarball
     tarball:
       name: compose-civo-cluster
@@ -33,16 +32,20 @@ spec:
       pathPrefix: _output/functions/compose-coreweave-cluster
   - source: Tarball
     tarball:
+      name: compose-data-resource
+      pathPrefix: _output/functions/compose-data-resource
+  - source: Tarball
+    tarball:
       name: compose-eks-cluster
       pathPrefix: _output/functions/compose-eks-cluster
   - source: Tarball
     tarball:
-      name: compose-gke-cluster
-      pathPrefix: _output/functions/compose-gke-cluster
+      name: compose-fleet-scheduler
+      pathPrefix: _output/functions/compose-fleet-scheduler
   - source: Tarball
     tarball:
-      name: compose-inference-class
-      pathPrefix: _output/functions/compose-inference-class
+      name: compose-gke-cluster
+      pathPrefix: _output/functions/compose-gke-cluster
   - source: Tarball
     tarball:
       name: compose-inference-cluster

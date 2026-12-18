@@ -34,6 +34,10 @@ platform side first, then the ML side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< tabs >}}
 {{< tab "AKS" >}}
 {{< manifests "recipes/qwen2.5-72b/inference-class-aks.yaml" >}}

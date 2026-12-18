@@ -32,6 +32,7 @@ import dataclasses
 import json
 import pathlib
 
+import pydantic
 import pytest
 import yaml
 from crossplane.function import resource
@@ -950,6 +951,32 @@ def _gateway_ca_configmap(*, ready: fnv1.Ready) -> fnv1.Resource:
             }
         ),
         ready=ready,
+    )
+
+
+def _default_priority_class() -> fnv1.Resource:
+    """The composed PriorityClass, valued 0, that a replica with no ModelPriorityClass names, ready on arrival."""
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                "kind": "Object",
+                "spec": {
+                    "providerConfigRef": {"kind": "ProviderConfig", "name": "test-backend-cluster-63fde"},
+                    "forProvider": {
+                        "manifest": {
+                            "apiVersion": "scheduling.k8s.io/v1",
+                            "kind": "PriorityClass",
+                            "metadata": {"name": "modelplane"},
+                            "value": 0,
+                            "preemptionPolicy": "Never",
+                            "description": "Modelplane replicas with no ModelPriorityClass.",
+                        }
+                    },
+                },
+            }
+        ),
+        ready=fnv1.READY_TRUE,
     )
 
 
@@ -2105,6 +2132,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -2243,6 +2273,15 @@ COMPOSE_CASES = [
                                         "namespace": "kai-scheduler",
                                         "wait": True,
                                         "waitTimeout": "10m",
+                                        "values": {
+                                            "scheduler": {
+                                                "actions": {
+                                                    "preempt": {"enabled": False},
+                                                    "reclaim": {"enabled": False},
+                                                    "consolidation": {"enabled": False},
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             }
@@ -2429,6 +2468,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -2547,6 +2587,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -2627,6 +2670,7 @@ COMPOSE_CASES = [
                     "gateway-serving-certificate": _observed_ready(),
                     "gateway-ca-bundle": _observed_ready(),
                     "gateway-ca-configmap": _observed_ready(),
+                    "priority-class": _observed_ready(),
                     "gateway-client-ca-bundle": _observed_ready(),
                     "gateway-client-auth": _observed_ready(),
                 },
@@ -2819,6 +2863,15 @@ COMPOSE_CASES = [
                                         "namespace": "kai-scheduler",
                                         "wait": True,
                                         "waitTimeout": "10m",
+                                        "values": {
+                                            "scheduler": {
+                                                "actions": {
+                                                    "preempt": {"enabled": False},
+                                                    "reclaim": {"enabled": False},
+                                                    "consolidation": {"enabled": False},
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             }
@@ -3152,6 +3205,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_TRUE),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_TRUE),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n", ready=fnv1.READY_TRUE
                     ),
@@ -3269,6 +3323,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -3399,6 +3456,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -3493,6 +3553,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     # Every InferenceGateway's CA, sorted by name and concatenated.
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="AAA\nBBB\n", ready=fnv1.READY_UNSPECIFIED
@@ -3579,6 +3640,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -3680,6 +3744,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_TRUE),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_TRUE),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(ca_crt="AAA\nBBB\n", ready=fnv1.READY_TRUE),
                     "gateway-client-auth": _gateway_client_auth(ready=fnv1.READY_TRUE),
                     "usage-cert-manager-by-envoy-gateway": _usage(
@@ -3763,6 +3828,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -3831,6 +3899,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "usage-cert-manager-by-envoy-gateway": _usage(
                         of_api_version="helm.m.crossplane.io/v1beta1",
                         of_kind="Release",
@@ -3910,6 +3979,235 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
+                }
+            ),
+        ),
+    ),
+    ComposeCase(
+        name="PriorityClasses",
+        reason=(
+            "A stack composes a PriorityClass that never preempts for each ModelPriorityClass, keyed by the class's name "
+            "and value so a class re-created with another value gets a new Object, and one valued 0 for replicas with "
+            "none, all ready on arrival."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_serving_stack(
+                    cloud="Existing",
+                    stack="Standard",
+                    dra_drivers=["gpu.nvidia.com"],
+                    secrets=[v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig")],
+                    gateway=v1alpha1.Gateway(hostname="gw.clusters.example.com"),
+                    gpu=None,
+                    local_disk=None,
+                ),
+                resources={
+                    "provider-config-kubernetes": _observed_kubernetes_provider_config(),
+                    "provider-config-helm": _observed_helm_provider_config(),
+                },
+            ),
+            required_resources={
+                "priority-classes": fnv1.Resources(
+                    items=[
+                        fnv1.Resource(
+                            resource=resource.dict_to_struct(
+                                {
+                                    "apiVersion": "modelplane.ai/v1alpha1",
+                                    "kind": "ModelPriorityClass",
+                                    "metadata": {"name": "production"},
+                                    "spec": {"value": 1000, "description": "Customer-facing models."},
+                                }
+                            )
+                        ),
+                        fnv1.Resource(
+                            resource=resource.dict_to_struct(
+                                {
+                                    "apiVersion": "modelplane.ai/v1alpha1",
+                                    "kind": "ModelPriorityClass",
+                                    "metadata": {"name": "dev"},
+                                    "spec": {"value": 100},
+                                }
+                            )
+                        ),
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_serving_stack(gateway=None),
+                resources={
+                    "provider-config-kubernetes": _kubernetes_provider_config(identity=None, ready=fnv1.READY_TRUE),
+                    "provider-config-helm": _helm_provider_config(identity=None, ready=fnv1.READY_TRUE),
+                    "cert-manager": _cert_manager(ready=fnv1.READY_UNSPECIFIED),
+                    "node-feature-discovery": _node_feature_discovery(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        wait=True,
+                        worker_tolerations=[
+                            {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                            {"key": "amd.com/gpu", "operator": "Exists", "effect": "NoSchedule"},
+                        ],
+                    ),
+                    "nvidia-dra-driver-gpu": _nvidia_dra_driver_gpu(ready=fnv1.READY_UNSPECIFIED),
+                    "ai-gateway-crds": _ai_gateway_crds(ready=fnv1.READY_UNSPECIFIED),
+                    "gaie-crds-inferenceobjectives.inference.networking.x-k8s.io": _gaie_crd(
+                        name="inferenceobjectives.inference.networking.x-k8s.io", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "gaie-crds-inferencepools.inference.networking.k8s.io": _gaie_crd(
+                        name="inferencepools.inference.networking.k8s.io", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "gaie-crds-inferencepools.inference.networking.x-k8s.io": _gaie_crd(
+                        name="inferencepools.inference.networking.x-k8s.io", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "gateway-namespace": _gateway_namespace(ready=fnv1.READY_UNSPECIFIED),
+                    "dra-driver-critical-pods-quota": _dra_driver_critical_pods_quota(ready=fnv1.READY_UNSPECIFIED),
+                    "leader-worker-set": _leader_worker_set(),
+                    "gateway-class": _gateway_class(ready=fnv1.READY_UNSPECIFIED),
+                    "gateway-ca-certificate": _gateway_ca_certificate(
+                        common_name="modelplane cluster CA gw.clusters.example.com", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "gateway-ca-issuer": _gateway_ca_issuer(ready=fnv1.READY_UNSPECIFIED),
+                    "gateway-serving-certificate": _gateway_serving_certificate(
+                        hostname="gw.clusters.example.com", ready=fnv1.READY_UNSPECIFIED
+                    ),
+                    "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
+                    "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
+                    "priority-class-production-1000": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {
+                                    "providerConfigRef": {
+                                        "kind": "ProviderConfig",
+                                        "name": "test-backend-cluster-63fde",
+                                    },
+                                    "forProvider": {
+                                        "manifest": {
+                                            "apiVersion": "scheduling.k8s.io/v1",
+                                            "kind": "PriorityClass",
+                                            "metadata": {"name": "modelplane-production"},
+                                            "value": 1000,
+                                            "preemptionPolicy": "Never",
+                                            "description": "Customer-facing models.",
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "priority-class-dev-100": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {
+                                    "providerConfigRef": {
+                                        "kind": "ProviderConfig",
+                                        "name": "test-backend-cluster-63fde",
+                                    },
+                                    "forProvider": {
+                                        "manifest": {
+                                            "apiVersion": "scheduling.k8s.io/v1",
+                                            "kind": "PriorityClass",
+                                            "metadata": {"name": "modelplane-dev"},
+                                            "value": 100,
+                                            "preemptionPolicy": "Never",
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "usage-cert-manager-by-envoy-gateway": _usage(
+                        of_api_version="helm.m.crossplane.io/v1beta1",
+                        of_kind="Release",
+                        of_key="cert-manager",
+                        by_api_version="helm.m.crossplane.io/v1beta1",
+                        by_kind="Release",
+                        by_key="envoy-gateway",
+                    ),
+                    "usage-ai-gateway-crds-by-ai-gateway": _usage(
+                        of_api_version="helm.m.crossplane.io/v1beta1",
+                        of_kind="Release",
+                        of_key="ai-gateway-crds",
+                        by_api_version="helm.m.crossplane.io/v1beta1",
+                        by_kind="Release",
+                        by_key="ai-gateway",
+                    ),
+                    "usage-gateway-namespace-by-gateway-proxy": _usage(
+                        of_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        of_kind="Object",
+                        of_key="gateway-namespace",
+                        by_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        by_kind="Object",
+                        by_key="gateway-proxy",
+                    ),
+                    "usage-gateway-namespace-by-cluster-agent": _usage(
+                        of_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        of_kind="Object",
+                        of_key="gateway-namespace",
+                        by_api_version="helm.m.crossplane.io/v1beta1",
+                        by_kind="Release",
+                        by_key="cluster-agent",
+                    ),
+                    "usage-cert-manager-by-gateway-selfsigned-issuer": _usage(
+                        of_api_version="helm.m.crossplane.io/v1beta1",
+                        of_kind="Release",
+                        of_key="cert-manager",
+                        by_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        by_kind="Object",
+                        by_key="gateway-selfsigned-issuer",
+                    ),
+                    "usage-gateway-namespace-by-gateway-selfsigned-issuer": _usage(
+                        of_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        of_kind="Object",
+                        of_key="gateway-namespace",
+                        by_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        by_kind="Object",
+                        by_key="gateway-selfsigned-issuer",
+                    ),
+                    "usage-gateway-selfsigned-issuer-by-trust-manager": _usage(
+                        of_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        of_kind="Object",
+                        of_key="gateway-selfsigned-issuer",
+                        by_api_version="helm.m.crossplane.io/v1beta1",
+                        by_kind="Release",
+                        by_key="trust-manager",
+                    ),
+                    "usage-envoy-gateway-by-gateway-class": _usage(
+                        of_api_version="helm.m.crossplane.io/v1beta1",
+                        of_kind="Release",
+                        of_key="envoy-gateway",
+                        by_api_version="kubernetes.m.crossplane.io/v1alpha1",
+                        by_kind="Object",
+                        by_key="gateway-class",
+                    ),
+                },
+            ),
+            results=[
+                fnv1.Result(
+                    severity=fnv1.SEVERITY_WARNING,
+                    message="Gateway gw.clusters.example.com not served: no InferenceGateway has published a client CA for this cluster to trust, and serving without one would accept unauthenticated callers",
+                ),
+            ],
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "destinations": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
+                    ),
+                    "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -4222,6 +4520,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "usage-node-feature-discovery-by-gpu-operator": _usage(
                         of_api_version="helm.m.crossplane.io/v1beta1",
                         of_kind="Release",
@@ -4373,6 +4672,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -4559,6 +4861,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "usage-node-feature-discovery-by-gpu-operator": _usage(
                         of_api_version="helm.m.crossplane.io/v1beta1",
                         of_kind="Release",
@@ -4678,6 +4981,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -4783,6 +5089,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -4940,6 +5247,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -5071,6 +5381,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -5270,6 +5581,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                     "collector-secret-primary": fnv1.ResourceSelector(
                         api_version="v1",
                         kind="Secret",
@@ -5385,6 +5699,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -5548,6 +5863,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -5655,6 +5973,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -5818,6 +6137,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -5947,6 +6269,7 @@ COMPOSE_CASES = [
                     ),
                     "gateway-ca-bundle": _gateway_ca_bundle(ready=fnv1.READY_UNSPECIFIED),
                     "gateway-ca-configmap": _gateway_ca_configmap(ready=fnv1.READY_UNSPECIFIED),
+                    "priority-class": _default_priority_class(),
                     "gateway-client-ca-bundle": _gateway_client_ca_bundle(
                         ca_crt="-----BEGIN CERTIFICATE-----\nfleet\n-----END CERTIFICATE-----\n",
                         ready=fnv1.READY_UNSPECIFIED,
@@ -6110,6 +6433,9 @@ COMPOSE_CASES = [
                         api_version="modelplane.ai/v1alpha1", kind="TelemetryDestination"
                     ),
                     "mappings": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="MetricMapping"),
+                    "priority-classes": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1", kind="ModelPriorityClass"
+                    ),
                 }
             ),
         ),
@@ -6140,6 +6466,42 @@ def test_compose(case: ComposeCase) -> None:
 # The cases compare keys rather than whole responses because every cloud's
 # rendered half would restate its stack data, much of it generated, where
 # COMPOSE_CASES already covers how components render.
+def test_compose_invalid_class() -> None:
+    """RunFunction raises when a ModelPriorityClass doesn't match its schema."""
+    # The schema requires a class's value.
+    req = fnv1.RunFunctionRequest(
+        observed=fnv1.State(
+            composite=_serving_stack(
+                cloud="Existing",
+                stack="Standard",
+                dra_drivers=["gpu.nvidia.com"],
+                secrets=[v1alpha1.Secret(type="Kubeconfig", name="kube-secret", key="kubeconfig")],
+                gateway=v1alpha1.Gateway(hostname="gw.clusters.example.com"),
+                gpu=None,
+                local_disk=None,
+            ),
+        ),
+        required_resources={
+            "priority-classes": fnv1.Resources(
+                items=[
+                    fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "modelplane.ai/v1alpha1",
+                                "kind": "ModelPriorityClass",
+                                "metadata": {"name": "production"},
+                                "spec": {},
+                            }
+                        )
+                    )
+                ]
+            ),
+        },
+    )
+    with pytest.raises(pydantic.ValidationError, match=r"for ModelPriorityClass\nspec\.value"):
+        asyncio.run(fn.FunctionRunner().RunFunction(req, None))
+
+
 COMPOSED_RESOURCE_KEYS_CASES = [
     ComposedResourceKeysCase(
         name="EKSStandard",
@@ -6230,6 +6592,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -6368,6 +6731,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -6513,6 +6877,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -6660,6 +7025,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -6810,6 +7176,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -6962,6 +7329,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7114,6 +7482,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7255,6 +7624,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7382,6 +7752,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7507,6 +7878,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7631,6 +8003,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7756,6 +8129,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -7882,6 +8256,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8012,6 +8387,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8152,6 +8528,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8289,6 +8666,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8416,6 +8794,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8542,6 +8921,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8667,6 +9047,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components.
@@ -8791,6 +9172,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components, including the dra.cpu-tagged device
@@ -8907,6 +9289,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components, less every tagged device stack.
@@ -9027,6 +9410,7 @@ COMPOSED_RESOURCE_KEYS_CASES = [
             "gateway-ca-configmap",
             "gateway-client-ca-bundle",
             "gateway-client-auth",
+            "priority-class",
             "usage-gateway-class-by-gateway",
             "usage-envoy-gateway-by-gateway-class",
             # The common components, every device stack claimed.

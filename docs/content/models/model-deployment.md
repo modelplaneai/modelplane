@@ -20,8 +20,9 @@ answer `GET /health` once it's ready. For an engine that doesn't, see
 As with a Kubernetes Deployment, `spec.replicas` sets the replica count and
 `spec.template` describes each replica. Labels for the composed ModelReplicas
 and ModelEndpoints go on `spec.template.metadata.labels`, and everything else
-goes in `spec.template.spec`. The `spec.template.spec.engines` array describes
-the topology through two choices:
+goes in `spec.template.spec`. A replica is named `<deployment>-<index>`, so a
+deployment's name can be at most 60 characters. The `spec.template.spec.engines`
+array describes the topology through two choices:
 
 - **One pod or a gang**: whether an engine is one `Standalone` pod or a
   `Leader` with one or more `Worker` pods coordinating across nodes.
@@ -279,7 +280,7 @@ kubectl describe inferenceclass gke-l4-1x-g2
 The `describe` output shows each device's driver, attributes (like
 `architecture`), and capacity (like `memory`), which are exactly the keys your
 selectors read. If no published class has a device that matches a selector, the
-deployment won't schedule.
+deployment's replicas wait with the reason `NoMatchingCluster`.
 
 ## Sizing a deployment
 
@@ -310,6 +311,30 @@ the fleet. Because the deployment exposes the Kubernetes scale subresource,
 `kubectl scale` and KEDA work without anything extra. There's no in-cluster pod
 autoscaling.
 
+Scaling down drops replicas waiting for a cluster first, newest first. Then it
+drops draining replicas, then placed replicas that aren't serving yet, then
+serving replicas, most recently placed first in each.
+
+## Setting a priority
+
+When the fleet has more work than GPUs, Modelplane places the most important
+replicas first, and stops less important ones to make room for them. Set
+`spec.template.spec.priorityClassName` to a
+[`ModelPriorityClass`]({{< ref "/platform/model-priority-class.md" >}}) the
+platform team published:
+
+```yaml {nocopy=true}
+template:
+  spec:
+    priorityClassName: production
+```
+
+A deployment without one has priority 0. A replica that's stopped for a more
+important one drains, then goes back to waiting, and reloads its model when it's
+placed again. [How it schedules]({{< ref
+"/architecture/scheduling.md#preemption" >}}) describes the order and the
+preemption.
+
 ## Reading a deployment's status
 
 A deployment's `Ready` means full capacity, so `kubectl wait
@@ -318,33 +343,92 @@ whether the model answers requests.
 
 | Condition | True when |
 |---|---|
-| `ReplicasScheduled` | Modelplane has placed every replica in `spec.replicas`. |
+| `ReplicasScheduled` | Every replica in `spec.replicas` has a cluster. |
 | `ReplicasServing` | At least one replica is serving and routed. |
 | `ReplicasReady` | Every replica in `spec.replicas` is at full capacity. |
-| `Ready` | `ReplicasReady` is True and the referenced `ModelCache` exists. |
+| `ModelCacheResolved` | The referenced `ModelCache` can be read. Set only with a `modelCacheRef`. |
+| `Ready` | `ReplicasReady` is True, and the referenced `ModelCache` can be read. |
 
 A deployment with `ReplicasServing=True` and `Ready=False` is degraded, or is
 rolling out an update. It serves from the replicas and copies that are up.
 `kubectl get` shows `ReplicasServing` in the `SERVING` column, and a replica's
 `ModelServing` in its own.
 
-Each `ModelReplica` reports `ModelAccepted`, `ModelServing` and `ModelReady`.
-Each implies the one before it, so the first False one says what the replica is
-waiting on:
+`status.replicas` counts the deployment's replicas. `total` is every replica,
+including those waiting for a cluster, `ready` is those at full capacity, and
+`waiting` is those without a cluster:
+
+```yaml {nocopy=true}
+status:
+  replicas:
+    total: 3
+    ready: 2
+    waiting: 1
+```
+
+While any replica waits, `ReplicasScheduled` is False. Its reason says why,
+taken from the oldest waiting replica:
+
+| Reason | Why |
+|---|---|
+| `NoFleetScheduler` | No `FleetScheduler` selects the deployment's namespace. |
+| `NoMatchingCluster` | The replica's `clusterSelector`, tolerations, devices or cache rule out every Ready cluster, even an empty one. |
+| `InsufficientCapacity` | Clusters match, but none has room, and preempting lower-priority replicas wouldn't make enough, or the replica's class never preempts. |
+| `Queued` | The replica would fit the room the clusters have, but replicas ahead of it in the order take that room first. |
+| `Unbinding` | The replica's previous binding is still being deleted, and it can have only one. |
+| `PriorityClassNotFound` | `priorityClassName` names a class that doesn't exist. |
+| `ReplicaInvalid` | A `nodeSelector` doesn't compile. |
+| `Pending` | The replica's `Scheduled` condition doesn't say why yet: the scheduler hasn't listed it or has left it off its full list, or has placed it and the binding hasn't arrived. |
+| `ModelCacheUnresolved` | The referenced `ModelCache` can't be read yet. The deployment keeps the replicas it has and creates no more. |
+
+Once every replica has a cluster the reason is `AllReplicasScheduled`. A
+deployment with `spec.replicas: 0` reports `NoReplicasDesired` on all three.
+
+Each `ModelReplica` reports `Scheduled`, whether it has a cluster, and its reason
+shows in the `SCHEDULED` column of `kubectl get`. A waiting replica has no
+cluster, and shows why it waits:
+
+```console
+$ kubectl get modelreplicas -n ml-team
+NAME         CLUSTER       CLASS        SCHEDULED              SERVING   SYNCED   READY   COMPOSITION                   AGE
+qwen3-8b-0   eks-us-east   production   Scheduled              True      True     True    modelreplicas.modelplane.ai   46m
+qwen3-8b-1   eks-us-east   production   Scheduled              True      True     True    modelreplicas.modelplane.ai   46m
+qwen3-8b-2                 production   InsufficientCapacity   False     True     False   modelreplicas.modelplane.ai   9s
+```
+
+A replica that preempts others reports `Preempting` while it waits for their
+GPUs. One that's leaving its cluster reports why: `Preempted`,
+`ClusterUnsuitable` or `NotSelected`. The gateway sends a draining replica no
+more requests. If that leaves a deployment with no routed
+replica, `ReplicasServing` has the reason `Draining`. `ReplicasReady` has the
+reason `WaitingForCluster` while every placed replica is ready but others wait.
+
+While a replica waits for a cluster, nothing runs for it, and its
+`ModelAccepted`, `ModelServing` and `ModelReady` are False. Once it has a
+cluster, each implies the one before it, so the first False one says what the
+replica is waiting on:
 
 - `ModelAccepted`: the cluster accepted every engine's workload.
 - `ModelServing`: at least one copy of every engine is ready, and the endpoint
   picker and routes in front of them are in place. The deployment routes to a
   replica only while it's serving.
-- `ModelReady`: every copy is ready and runs the current spec. Its message
-  counts the ready copies. Its reason is `Degraded` while the replica serves
-  below full capacity, and `RollingOut` while an update replaces copies that
-  still serve. The replica's `Ready` mirrors it.
+- `ModelReady`: every copy is ready and runs the current specification. Its
+  message counts the ready copies. Its reason is `Degraded` while the replica
+  serves below full capacity, and `RollingOut` while an update replaces copies
+  that still serve. The replica's `Ready` mirrors it.
 
 To see which replica a deployment is waiting on:
 
 ```bash
 kubectl describe modelreplica -n ml-team -l modelplane.ai/deployment=<name>
+```
+
+A placed replica's [binding]({{< ref "/platform/fleet-scheduler.md#bindings" >}})
+has the same label, and shows its cluster, and why and when it drains, at a
+glance. A waiting replica has no binding:
+
+```bash
+kubectl get mrb -n ml-team -l modelplane.ai/deployment=<name>
 ```
 
 ## Choosing a topology

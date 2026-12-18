@@ -19,16 +19,18 @@ deployment and sets these routing labels on it:
 - `modelplane.ai/cluster`: the cluster the replica runs on.
 
 An `InferenceCluster` adds its own labels too. Whatever you put under its
-`spec.placement.metadata.labels` lands on every endpoint and replica scheduled
+`spec.placement.metadata.labels` lands on every endpoint of a replica placed
 there, so a service can select on a property of the cluster, like its region.
 
 Modelplane creates an endpoint once its replica is serving, with at least one
 copy of each engine ready and reachable, and withdraws it if the replica stops
-serving. A replica that loses one of several copies keeps its endpoint, and the
-endpoint picker sends requests to the copies that are up. A service only
+serving or starts draining, as when a
+[more important replica]({{< ref "/platform/model-priority-class.md" >}})
+preempts it. A replica that loses one of several copies keeps its endpoint, and
+the endpoint picker sends requests to the copies that are up. A service only
 ever routes to replicas that can actually answer, so a deployment that's still
-starting or scaling up has fewer endpoints behind it until those replicas
-come up. You don't create endpoints yourself. You point a service at them.
+starting or scaling up has fewer endpoints behind it until those replicas come
+up. You don't create endpoints yourself. You point a service at them.
 
 `spec.endpoints` is a list, and the entries combine: the service routes to every
 endpoint that any entry matches. The patterns below build on that.

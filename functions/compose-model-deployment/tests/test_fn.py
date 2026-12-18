@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the compose-model-deployment function."""
+"""Tests for the compose-model-deployment function.
+
+A replica that exists was created at 09:00 and, if it's placed, placed on
+cluster-a at 09:00, with its replica last reporting at 09:01.
+"""
 
 import asyncio
 import dataclasses
@@ -79,6 +83,8 @@ class ServedModelNameCase:
 def _model_deployment(
     *,
     replicas: int,
+    priority_class_name: str | None,
+    tolerations: list[dict[str, str]] | None,
     template_labels: dict[str, str] | None,
     cluster_selector: v1alpha1.ClusterSelector | None,
     model_cache: str | None,
@@ -86,12 +92,14 @@ def _model_deployment(
     endpoint_picker: dict[str, Any] | None,
     sidecar: dict[str, Any] | None,
     engines: list[dict[str, Any]],
+    selector_cel: str,
     args: list[str] | None,
 ) -> fnv1.Resource:
     """The observed ModelDeployment my-model, each of its engines running one Standalone GPU member.
 
     A sidecar, when given, runs beside the engine container in every member. An
-    endpoint picker, when given, comes with router: EndpointPicker.
+    endpoint picker, when given, comes with router: EndpointPicker. Each member
+    requests a GPU whose device matches selector_cel.
     """
     member = v1alpha1.Member(
         role="Standalone",
@@ -100,7 +108,7 @@ def _model_deployment(
                 v1alpha1.Device(
                     name="gpu",
                     count=1,
-                    selectors=[v1alpha1.Selector(cel='device.driver == "gpu.nvidia.com"')],
+                    selectors=[v1alpha1.Selector(cel=selector_cel)],
                 ),
             ],
         ),
@@ -120,7 +128,11 @@ def _model_deployment(
             template=v1alpha1.TemplateModel1(
                 metadata=v1alpha1.Metadata(labels=template_labels) if template_labels is not None else None,
                 spec=v1alpha1.SpecModel1(
+                    priorityClassName=priority_class_name,
                     clusterSelector=cluster_selector,
+                    tolerations=[v1alpha1.Toleration.model_validate(t) for t in tolerations]
+                    if tolerations is not None
+                    else None,
                     modelCacheRef=v1alpha1.ModelCacheRef(name=model_cache) if model_cache is not None else None,
                     serving=v1alpha1.Serving(
                         mode=serving_mode,
@@ -139,60 +151,29 @@ def _model_deployment(
     return fnv1.Resource(resource=resource.dict_to_struct(xr.model_dump(exclude_none=True, mode="json", by_alias=True)))
 
 
-def _desired_model_deployment(*, total_replicas: int, ready_replicas: int, ready: fnv1.Ready) -> fnv1.Resource:
-    """The desired ModelDeployment, with how many replicas it scheduled and how many are ready."""
+def _desired_model_deployment(
+    *, total_replicas: int, ready_replicas: int, waiting_replicas: int, ready: fnv1.Ready
+) -> fnv1.Resource:
+    """The desired ModelDeployment, with how many replicas it has, how many are ready, and how many wait."""
     return fnv1.Resource(
-        resource=resource.dict_to_struct({"status": {"replicas": {"total": total_replicas, "ready": ready_replicas}}}),
+        resource=resource.dict_to_struct(
+            {"status": {"replicas": {"total": total_replicas, "ready": ready_replicas, "waiting": waiting_replicas}}}
+        ),
         ready=ready,
     )
 
 
-def _cluster(
-    *,
-    name: str,
-    ready: bool,
-    gateway_hostname: str | None,
-    nodes: int,
-    cache_storage: bool,
-    placement_labels: dict[str, str] | None,
-) -> fnv1.Resource:
-    """A required InferenceCluster with one pool of single-GPU nodes."""
+def _cluster(*, name: str, gateway_hostname: str | None, placement_labels: dict[str, str] | None) -> fnv1.Resource:
+    """A required InferenceCluster, whose gateway has a hostname unless it's None."""
     spec: dict[str, Any] = {
         "cluster": {"source": "Existing", "existing": {"secretRef": {"name": "k", "key": "kubeconfig"}}},
         "stack": "Standard",
     }
     if placement_labels is not None:
         spec["placement"] = {"metadata": {"labels": placement_labels}}
-    status: dict[str, Any] = {
-        "conditions": [
-            {
-                "type": "Ready",
-                "status": "True" if ready else "False",
-                "reason": "Available" if ready else "Unavailable",
-                "lastTransitionTime": "2025-01-01T00:00:00Z",
-            }
-        ],
-        "providerConfigRef": {"name": name},
-        "schedulablePools": [
-            {
-                "name": "default",
-                "nodes": nodes,
-                "devices": [
-                    {
-                        "name": "gpu",
-                        "claim": "DRA",
-                        "driver": "gpu.nvidia.com",
-                        "deviceClassName": "gpu.nvidia.com",
-                        "count": 1,
-                    }
-                ],
-            }
-        ],
-    }
+    status: dict[str, Any] = {"providerConfigRef": {"name": name}}
     if gateway_hostname is not None:
         status["gateway"] = {"address": "10.0.0.1", "hostname": gateway_hostname}
-    if cache_storage:
-        status["cache"] = {"storageClassName": "rwx"}
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
@@ -226,67 +207,146 @@ def _cache(*, cluster_selector: dict | None) -> fnv1.Resource:
     )
 
 
-def _observed_replica(*, ready: bool | None, serving: bool | None) -> fnv1.Resource:
-    """The ModelReplica my-model has on cluster-a, with no conditions if ready is None.
+def _binding(*, name: str, cluster: str, uid: str, created: str, drain: dict | None) -> fnv1.Resource:
+    """The required ModelReplicaBinding of one of my-model's replicas, which placed it on cluster at created.
 
-    Otherwise serving sets its ModelServing condition.
+    The placement is identified by uid. drain is set while the replica drains.
     """
+    return fnv1.Resource(
+        resource=resource.dict_to_struct(
+            {
+                "apiVersion": "modelplane.ai/v1alpha1",
+                "kind": "ModelReplicaBinding",
+                "metadata": {
+                    "name": name,
+                    "namespace": "ml-team",
+                    "uid": uid,
+                    "creationTimestamp": created,
+                    "labels": {
+                        "modelplane.ai/cluster": cluster,
+                        "modelplane.ai/deployment": "my-model",
+                        "modelplane.ai/fleet-scheduler": "default",
+                    },
+                },
+                "spec": {
+                    "clusterName": cluster,
+                    **({"drain": drain} if drain is not None else {}),
+                    "engines": [
+                        {
+                            "name": "main",
+                            "nodePoolName": "frontier",
+                            "members": [
+                                {
+                                    "role": "Standalone",
+                                    "deviceRequests": [{"name": "gpu", "deviceClassName": "gpu.nvidia.com"}],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            }
+        )
+    )
+
+
+def _bindings_selector() -> fnv1.ResourceSelector:
+    """The requirement for the bindings of my-model's replicas."""
+    return fnv1.ResourceSelector(
+        api_version="modelplane.ai/v1alpha1",
+        kind="ModelReplicaBinding",
+        match_labels=fnv1.MatchLabels(labels={"modelplane.ai/deployment": "my-model"}),
+        namespace="ml-team",
+    )
+
+
+def _cluster_selector() -> fnv1.ResourceSelector:
+    """The requirement for the InferenceCluster cluster-a."""
+    return fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster", match_name="cluster-a")
+
+
+def _cache_selector() -> fnv1.ResourceSelector:
+    """The requirement for the ModelCache qwen."""
+    return fnv1.ResourceSelector(
+        api_version="modelplane.ai/v1alpha1", kind="ModelCache", match_name="qwen", namespace="ml-team"
+    )
+
+
+def _observed_replica(
+    *,
+    name: str,
+    index: int,
+    created: str,
+    cluster_selector: dict[str, str] | None,
+    binding_uid: str | None,
+    remote_name: str | None,
+    scheduled: dict[str, str] | None,
+    ready: bool,
+    serving: bool,
+) -> fnv1.Resource:
+    """A ModelReplica of my-model, created at created.
+
+    ready and serving are its Ready and ModelServing conditions. If binding_uid
+    isn't None, its function reported them about the placement on cluster-a
+    that the binding with that UID made, for which it named its objects
+    remote_name. If scheduled isn't None, it's the status and reason of the
+    replica's Scheduled condition.
+    """
+    spec: dict[str, Any] = {
+        "engines": [
+            {
+                "name": "main",
+                "copies": 1,
+                "members": [
+                    {
+                        "role": "Standalone",
+                        "nodeSelector": {
+                            "devices": [
+                                {
+                                    "name": "gpu",
+                                    "count": 1,
+                                    "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}],
+                                }
+                            ]
+                        },
+                        "template": {"spec": {"containers": [{"name": "engine", "image": "vllm/vllm-openai:latest"}]}},
+                    }
+                ],
+            }
+        ],
+    }
+    if cluster_selector is not None:
+        spec["clusterSelector"] = {"matchLabels": cluster_selector}
     replica: dict[str, Any] = {
         "apiVersion": "modelplane.ai/v1alpha1",
         "kind": "ModelReplica",
         "metadata": {
-            "name": "my-model-5ab63",
+            "name": name,
             "namespace": "ml-team",
-            "labels": {
-                "modelplane.ai/deployment": "my-model",
-                "modelplane.ai/cluster": "cluster-a",
-                "modelplane.ai/replica-index": "0",
-            },
+            "creationTimestamp": created,
+            "labels": {"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": str(index)},
         },
-        "spec": {
-            "clusterName": "cluster-a",
-            "engines": [
-                {
-                    "name": "main",
-                    "copies": 1,
-                    "members": [
-                        {
-                            "role": "Standalone",
-                            "nodePoolName": "default",
-                            "deviceRequests": [
-                                {
-                                    "name": "gpu",
-                                    "deviceClassName": "gpu.nvidia.com",
-                                    "count": 1,
-                                    "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}],
-                                }
-                            ],
-                            "template": {
-                                "spec": {"containers": [{"name": "engine", "image": "vllm/vllm-openai:latest"}]}
-                            },
-                        }
-                    ],
-                }
-            ],
-        },
+        "spec": spec,
     }
-    if ready is not None:
-        replica["status"] = {
-            "conditions": [
-                {
-                    "type": "Ready",
-                    "status": "True" if ready else "False",
-                    "reason": "Available" if ready else "Creating",
-                    "lastTransitionTime": "2025-01-01T00:00:00Z",
-                },
-                {
-                    "type": "ModelServing",
-                    "status": "True" if serving else "False",
-                    "reason": "Serving" if serving else "ModelStarting",
-                    "lastTransitionTime": "2025-01-01T00:00:00Z",
-                },
-            ]
-        }
+    conditions: list[dict[str, str]] = [
+        {
+            "type": "Ready",
+            "status": "True" if ready else "False",
+            "reason": "Available" if ready else "Creating",
+            "lastTransitionTime": "2026-12-02T09:01:00Z",
+        },
+        {
+            "type": "ModelServing",
+            "status": "True" if serving else "False",
+            "reason": "Serving" if serving else "ModelStarting",
+            "lastTransitionTime": "2026-12-02T09:01:00Z",
+        },
+    ]
+    if scheduled is not None:
+        conditions.append({"type": "Scheduled", **scheduled, "lastTransitionTime": "2026-12-02T09:01:00Z"})
+    status: dict[str, Any] = {"conditions": conditions}
+    if binding_uid is not None:
+        status |= {"clusterName": "cluster-a", "bindingUID": binding_uid, "remoteName": remote_name}
+    replica["status"] = status
     return fnv1.Resource(resource=resource.dict_to_struct(replica))
 
 
@@ -297,7 +357,7 @@ def _observed_endpoint() -> fnv1.Resource:
             {
                 "apiVersion": "modelplane.ai/v1alpha1",
                 "kind": "ModelEndpoint",
-                "metadata": {"name": "my-model-5ab63", "namespace": "ml-team"},
+                "metadata": {"name": "my-model-0", "namespace": "ml-team"},
             }
         )
     )
@@ -306,7 +366,9 @@ def _observed_endpoint() -> fnv1.Resource:
 def _composed_replica(
     *,
     name: str,
-    cluster: str,
+    priority_class_name: str | None,
+    cluster_selector: dict[str, str] | None,
+    tolerations: list[dict[str, str]] | None,
     labels: dict[str, str],
     model_cache: str | None,
     serving_mode: str | None,
@@ -330,23 +392,20 @@ def _composed_replica(
         # deliberately has no schema default (defaults apply before CEL
         # validation, which forbids worker on a Standalone).
         "role": "Standalone",
-        "nodePoolName": "default",
-        # The deployment's nodeSelector matched against the cluster's GPU device
-        # (deviceClassName gpu.nvidia.com), with its CEL selector echoed
-        # verbatim.
-        "deviceRequests": [
-            {
-                "name": "gpu",
-                "deviceClassName": "gpu.nvidia.com",
-                "count": 1,
-                "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}],
-            }
-        ],
+        "nodeSelector": {
+            "devices": [{"name": "gpu", "count": 1, "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}]}]
+        },
         # A sidecar passes through as written: only the engine gets the
         # served model name.
         "template": {"spec": {"containers": [container, *([sidecar] if sidecar is not None else [])]}},
     }
-    spec: dict[str, Any] = {"clusterName": cluster}
+    spec: dict[str, Any] = {}
+    if priority_class_name is not None:
+        spec["priorityClassName"] = priority_class_name
+    if cluster_selector is not None:
+        spec["clusterSelector"] = {"matchLabels": cluster_selector}
+    if tolerations is not None:
+        spec["tolerations"] = tolerations
     if model_cache is not None:
         spec["modelCacheRef"] = {"name": model_cache}
     if serving_mode is not None:
@@ -369,17 +428,21 @@ def _composed_replica(
     )
 
 
-def _composed_endpoint(*, labels: dict[str, str]) -> fnv1.Resource:
-    """The ModelEndpoint for my-model's replica on cluster-a, as composed."""
+def _composed_endpoint(*, name: str, remote_name: str, labels: dict[str, str]) -> fnv1.Resource:
+    """The ModelEndpoint for one of my-model's replicas on cluster-a, as composed.
+
+    Its path is for remote_name, which the replica reports it names its objects
+    on the cluster, and the path its HTTPRoute matches.
+    """
     return fnv1.Resource(
         resource=resource.dict_to_struct(
             {
                 "apiVersion": "modelplane.ai/v1alpha1",
                 "kind": "ModelEndpoint",
-                "metadata": {"name": "my-model-5ab63", "namespace": "ml-team", "labels": labels},
+                "metadata": {"name": name, "namespace": "ml-team", "labels": labels},
                 "spec": {
                     "origin": "https://cluster.clusters.example.com",
-                    "api": {"schema": "OpenAI", "prefix": "/ml-team/my-model-5ab63/v1"},
+                    "api": {"schema": "OpenAI", "prefix": f"/ml-team/{remote_name}/v1"},
                     "model": "ml-team/my-model",
                 },
             }
@@ -393,15 +456,18 @@ def _to_dict(msg: message.Message) -> dict:
 
 
 COMPOSE_CASES = [
-    # Routing must not advertise a backend whose pods are still warming up
-    # (#102).
     ComposeCase(
-        name="FreshlyScheduled",
-        reason="A newly scheduled replica composes without an endpoint, because it isn't observed serving yet.",
+        name="FirstReconcile",
+        reason=(
+            "A deployment with no replicas creates them unplaced, and reports each waiting until a FleetScheduler "
+            "binds it."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache=None,
@@ -409,135 +475,27 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # A replica can stop serving after once serving, say in a crash-loop.
-    # Deleting its endpoint stops traffic routing to the dead backend (#102).
-    ComposeCase(
-        name="ReplicaNotReady",
-        reason="A replica observed not serving loses its endpoint, which is left out of desired so Crossplane deletes it.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
                 ),
                 resources={
-                    "replica-cluster-a-0": _observed_replica(ready=False, serving=False),
-                    "endpoint-cluster-a-0": _observed_endpoint(),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
                         model_cache=None,
                         serving_mode=None,
                         endpoint_picker=None,
@@ -551,85 +509,125 @@ COMPOSE_CASES = [
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
+                    "bindings": _bindings_selector(),
                 },
             ),
             conditions=[
                 fnv1.Condition(
                     type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas serving",
                 ),
                 fnv1.Condition(
                     type="ReplicasReady",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas ready",
                 ),
             ],
         ),
     ),
     ComposeCase(
-        name="NoClusters",
-        reason="With no InferenceClusters, the function composes nothing, warns, and reports NoClusters.",
+        name="PlacementInputs",
+        reason=(
+            "A replica carries what the FleetScheduler needs to place it: its deployment's priority class, "
+            "tolerations and cluster selector."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name="production",
+                    tolerations=[
+                        {"key": "gpu-capacity", "operator": "Equal", "value": "reserved", "effect": "NoSchedule"}
+                    ],
                     template_labels=None,
-                    cluster_selector=None,
+                    cluster_selector=v1alpha1.ClusterSelector(matchLabels={"tier": "gpu"}),
                     model_cache=None,
                     serving_mode=None,
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            # Inline rather than _desired_model_deployment, because with no
-            # cluster the function returns before it writes any status.
-            desired=fnv1.State(composite=fnv1.Resource(ready=fnv1.READY_FALSE)),
-            results=[
-                fnv1.Result(severity=fnv1.SEVERITY_WARNING, message="No InferenceClusters found"),
-            ],
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name="production",
+                        cluster_selector={"tier": "gpu"},
+                        tolerations=[
+                            {"key": "gpu-capacity", "operator": "Equal", "value": "reserved", "effect": "NoSchedule"}
+                        ],
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
+                    "bindings": _bindings_selector(),
                 },
             ),
             conditions=[
                 fnv1.Condition(
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="NoClusters",
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas ready",
                 ),
             ],
         ),
     ),
     ComposeCase(
-        name="InsufficientCapacity",
-        reason="A cluster with no nodes leaves the replica unscheduled, reported as InsufficientCapacity.",
+        name="Waiting",
+        reason=(
+            "A replica with no binding is counted waiting, and the deployment reports the reason in its Scheduled "
+            "condition."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache=None,
@@ -637,35 +635,54 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "InsufficientCapacity"},
+                        ready=False,
+                        serving=False,
+                    ),
+                },
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=0,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=0, ready_replicas=0, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
+                    "bindings": _bindings_selector(),
                 },
             ),
             conditions=[
@@ -673,7 +690,7 @@ COMPOSE_CASES = [
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="InsufficientCapacity",
-                    message="0 of 1 replicas scheduled (checked 1 clusters)",
+                    message="0 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
@@ -690,15 +707,17 @@ COMPOSE_CASES = [
             ],
         ),
     ),
-    # Zero desired parks the deployment before resolve_inputs runs, so it
-    # reads as NoReplicasDesired rather than as a capacity failure.
     ComposeCase(
-        name="ZeroReplicas",
-        reason="A deployment of zero replicas declares no requirements, composes nothing, and reports NoReplicasDesired.",
+        name="OldestWaitingReason",
+        reason=(
+            "While replicas wait, the deployment reports the reason of the one created first, not the first by index."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
-                    replicas=0,
+                    replicas=3,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache=None,
@@ -706,18 +725,3013 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T09:02:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=False,
+                        serving=False,
+                    ),
+                    "replica-2": _observed_replica(
+                        name="my-model-2",
+                        index=2,
+                        created="2026-12-02T09:01:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "PriorityClassNotFound"},
+                        ready=False,
+                        serving=False,
+                    ),
+                },
             ),
             required_resources={
-                "clusters": fnv1.Resources(),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=0, ready_replicas=0, ready=fnv1.READY_TRUE),
+                composite=_desired_model_deployment(
+                    total_replicas=3, ready_replicas=1, waiting_replicas=2, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                    "replica-1": _composed_replica(
+                        name="my-model-1",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "1"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "replica-2": _composed_replica(
+                        name="my-model-2",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "2"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="PriorityClassNotFound",
+                    message="1 of 3 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 3 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForCluster",
+                    message="1 of 3 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # Routing must not advertise a backend whose pods are still warming up
+    # (#102).
+    ComposeCase(
+        name="Placed",
+        reason=("A replica its binding places composes without an endpoint, because it isn't observed serving yet."),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="LostBinding",
+        reason=(
+            "A replica that reported about a binding its FleetScheduler has since deleted is counted waiting, and its "
+            "stale Scheduled condition gives no reason."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={"bindings": fnv1.Resources()},
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(resources={"bindings": _bindings_selector()}),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ReplicaReady",
+        reason=(
+            "A replica observed serving and Ready keeps its endpoint, at a path for its placement, and the "
+            "deployment reports all replicas ready."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # A replica can stop serving after once serving, say in a crash-loop.
+    # Deleting its endpoint stops traffic routing to the dead backend (#102).
+    ComposeCase(
+        name="ReplicaNotServing",
+        reason=(
+            "A replica observed not serving loses its endpoint, which is left out of desired so Crossplane deletes it."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "endpoint-0": _observed_endpoint(),
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ReplicaDegraded",
+        reason=(
+            "A replica that serves without being Ready keeps its endpoint, and the deployment reports itself degraded."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=False,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Degraded",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="NoGatewayHostname",
+        reason=(
+            "A serving replica on a cluster whose gateway has no hostname gets no endpoint, and the deployment "
+            "waits for the gateway."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[_cluster(name="cluster-a", gateway_hostname=None, placement_labels=None)]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForGateway",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForGateway",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ClusterNotFound",
+        reason=(
+            "A serving replica whose cluster can't be read gets no endpoint, and the deployment waits for the gateway."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForGateway",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForGateway",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="StaleReport",
+        reason=(
+            "A replica whose status is about an earlier binding than its current one isn't counted serving or ready, "
+            "so it gets no endpoint."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="97243be4-9173-4a29-8601-8da697e4dc24",
+                            created="2026-12-02T09:30:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="Draining",
+        reason=(
+            "A serving replica whose binding drains keeps its replica but loses its endpoint, so routing stops "
+            "before its pods do."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "endpoint-0": _observed_endpoint(),
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain={"reason": "Preempted", "until": "2026-12-02T09:06:00Z"},
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # The observed, Ready replica lets the endpoint compose this reconcile.
+    ComposeCase(
+        name="TemplateLabels",
+        reason=(
+            "A deployment's template labels land on its replica and its endpoint, alongside the labels Modelplane "
+            "manages."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels={"tier": "prod", "team": "search"},
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={
+                            "tier": "prod",
+                            "team": "search",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "tier": "prod",
+                            "team": "search",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ManagedLabelWins",
+        reason=("A template label with the same key as a managed label is overridden by the managed one."),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels={"modelplane.ai/deployment": "wrong", "tier": "prod"},
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={
+                            "tier": "prod",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "tier": "prod",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="PlacementLabels",
+        reason=("A cluster's placement labels land on the endpoints composed for it, which a ModelService selects by."),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a",
+                            gateway_hostname="cluster.clusters.example.com",
+                            placement_labels={"example.org/region": "eu"},
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "example.org/region": "eu",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="PlacementLabelWins",
+        reason=("A cluster's placement label overrides a template label of the same key on the endpoint."),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels={"example.org/region": "wrong"},
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        )
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a",
+                            gateway_hostname="cluster.clusters.example.com",
+                            placement_labels={"example.org/region": "eu"},
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={
+                            "example.org/region": "wrong",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "example.org/region": "eu",
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # compose-model-replica reads serving and each engine's phase to pick
+    # disaggregated routing, which role-labels the phase engines. The picker
+    # and the sidecar are the user's, so they reach the replica as written.
+    ComposeCase(
+        name="PrefillDecode",
+        reason=(
+            "A PrefillDecode deployment copies its serving mode, default port, endpoint picker, each engine's phase, "
+            "and the containers beside its engines onto the replica."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode="PrefillDecode",
+                    endpoint_picker={
+                        "template": {
+                            "spec": {
+                                "containers": [
+                                    {
+                                        "name": "epp",
+                                        "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
+                                        "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
+                                    }
+                                ]
+                            }
+                        },
+                        "config": {"kind": "EndpointPickerConfig", "plugins": [{"type": "always-disagg-pd-decider"}]},
+                    },
+                    sidecar={
+                        "name": "sidecar",
+                        "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
+                        "args": ["--kv-connector=nixlv2"],
+                        "ports": [{"containerPort": 8000}],
+                    },
+                    engines=[{"name": "prefill", "phase": "Prefill"}, {"name": "decode", "phase": "Decode"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode="PrefillDecode",
+                        endpoint_picker={
+                            "template": {
+                                "spec": {
+                                    "containers": [
+                                        {
+                                            "name": "epp",
+                                            "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
+                                            "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
+                                        }
+                                    ]
+                                }
+                            },
+                            "config": {
+                                "kind": "EndpointPickerConfig",
+                                "plugins": [{"type": "always-disagg-pd-decider"}],
+                            },
+                        },
+                        sidecar={
+                            "name": "sidecar",
+                            "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
+                            "args": ["--kv-connector=nixlv2"],
+                            "ports": [{"containerPort": 8000}],
+                        },
+                        engines=[{"name": "prefill", "phase": "Prefill"}, {"name": "decode", "phase": "Decode"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownWaitingFirst",
+        reason=(
+            "Scaling down drops a waiting replica before any placed one, so no replica that's running goes while "
+            "another waits."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=2,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T09:01:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=False,
+                        serving=False,
+                    ),
+                    "replica-2": _observed_replica(
+                        name="my-model-2",
+                        index=2,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                        remote_name="my-model-2-797d0",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-2",
+                            cluster="cluster-a",
+                            uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=2, ready_replicas=2, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                    "replica-2": _composed_replica(
+                        name="my-model-2",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "2"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-2": _composed_endpoint(
+                        name="my-model-2",
+                        remote_name="my-model-2-797d0",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "2",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="2 of 2 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="2 of 2 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="2 of 2 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownNewestWaiting",
+        reason=(
+            "Scaling down drops the newest of its waiting replicas, whatever its index, so the one that has "
+            "waited longest keeps its place."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:01:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=False,
+                        serving=False,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(items=[]),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-1": _composed_replica(
+                        name="my-model-1",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "1"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Queued",
+                    message="0 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="NoReplicasScheduled",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownNotServing",
+        reason=(
+            "Scaling down drops a placed replica that isn't serving yet before a serving one, however long ago it "
+            "was placed."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T08:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                        remote_name="my-model-1-86e19",
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-1",
+                            cluster="cluster-a",
+                            uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                            created="2026-12-02T08:00:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownLatestPlaced",
+        reason=(
+            "Scaling down drops the serving replica whose binding is newest, though its replica is the older, because "
+            "it has done the least work."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T08:30:00Z",
+                        cluster_selector=None,
+                        binding_uid="2937862a-b3fd-4419-8a9f-e1bffa0fc477",
+                        remote_name="my-model-1-e0101",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-1",
+                            cluster="cluster-a",
+                            uid="2937862a-b3fd-4419-8a9f-e1bffa0fc477",
+                            created="2026-12-02T09:30:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_UNSPECIFIED
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasReady",
+                    message="1 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownDraining",
+        reason=(
+            "Scaling down drops a draining replica before any that's staying placed, even one that isn't serving "
+            "yet, because it's leaving its cluster."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=2,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                        remote_name="my-model-1-86e19",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-2": _observed_replica(
+                        name="my-model-2",
+                        index=2,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                        remote_name="my-model-2-797d0",
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-1",
+                            cluster="cluster-a",
+                            uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                            created="2026-12-02T09:00:00Z",
+                            drain={"reason": "Preempted", "until": "2026-12-02T09:06:00Z"},
+                        ),
+                        _binding(
+                            name="my-model-2",
+                            cluster="cluster-a",
+                            uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                            created="2026-12-02T09:01:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=2, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                    "replica-2": _composed_replica(
+                        name="my-model-2",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "2"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="2 of 2 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="1 of 2 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="1 of 2 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    # A waiting replica runs nothing, while the FleetScheduler can call a drain
+    # off and leave a draining one where it is.
+    ComposeCase(
+        name="ScaleDownKeepsDraining",
+        reason="Scaling down drops a waiting replica before a draining one, whose pods still run.",
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid=None,
+                        remote_name=None,
+                        scheduled={"status": "False", "reason": "Queued"},
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain={"reason": "Preempted", "until": "2026-12-02T09:06:00Z"},
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownNewestDraining",
+        reason=(
+            "Scaling down drops the draining replica whose binding is newest, though its replica is the older and "
+            "has the lower index."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T08:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T08:30:00Z",
+                        cluster_selector=None,
+                        binding_uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                        remote_name="my-model-1-86e19",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:30:00Z",
+                            drain={"reason": "Preempted", "until": "2026-12-02T09:36:00Z"},
+                        ),
+                        _binding(
+                            name="my-model-1",
+                            cluster="cluster-a",
+                            uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                            created="2026-12-02T09:00:00Z",
+                            drain={"reason": "Preempted", "until": "2026-12-02T09:36:00Z"},
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-1": _composed_replica(
+                        name="my-model-1",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "1"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Draining",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ScaleDownNewestStarting",
+        reason=(
+            "Scaling down drops the not yet serving replica whose binding is newest, though its replica is the older "
+            "and has the lower index."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T08:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                    "replica-1": _observed_replica(
+                        name="my-model-1",
+                        index=1,
+                        created="2026-12-02T08:30:00Z",
+                        cluster_selector=None,
+                        binding_uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                        remote_name="my-model-1-86e19",
+                        scheduled=None,
+                        ready=False,
+                        serving=False,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:30:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-1",
+                            cluster="cluster-a",
+                            uid="4456c186-be08-4415-893e-5ad8ecda5813",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-1": _composed_replica(
+                        name="my-model-1",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "1"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="ModelStarting",
+                    message="0 of 1 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="LowestFreeIndex",
+        reason=(
+            "Scaling up creates a replica at the lowest index the deployment isn't using, which is free when a "
+            "middle replica was dropped."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=3,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+                resources={
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "replica-2": _observed_replica(
+                        name="my-model-2",
+                        index=2,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                        remote_name="my-model-2-797d0",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                },
+            ),
+            required_resources={
+                "bindings": fnv1.Resources(
+                    items=[
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                        _binding(
+                            name="my-model-2",
+                            cluster="cluster-a",
+                            uid="003078db-99a2-4e6e-8a51-53a61f8d3c81",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
+                        ),
+                    ]
+                ),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=3, ready_replicas=2, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
+                resources={
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "0",
+                        },
+                    ),
+                    "replica-1": _composed_replica(
+                        name="my-model-1",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "1"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_UNSPECIFIED,
+                    ),
+                    "replica-2": _composed_replica(
+                        name="my-model-2",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "2"},
+                        model_cache=None,
+                        serving_mode=None,
+                        endpoint_picker=None,
+                        sidecar=None,
+                        engines=[{"name": "main"}],
+                        args=["--model=Qwen/Qwen3-0.6B"],
+                        ready=fnv1.READY_TRUE,
+                    ),
+                    "endpoint-2": _composed_endpoint(
+                        name="my-model-2",
+                        remote_name="my-model-2-797d0",
+                        labels={
+                            "modelplane.ai/deployment": "my-model",
+                            "modelplane.ai/cluster": "cluster-a",
+                            "modelplane.ai/replica-index": "2",
+                        },
+                    ),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(
+                    type="ReplicasScheduled",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="Pending",
+                    message="2 of 3 replicas scheduled",
+                ),
+                fnv1.Condition(
+                    type="ReplicasServing",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="Serving",
+                    message="2 of 3 replicas serving",
+                ),
+                fnv1.Condition(
+                    type="ReplicasReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="WaitingForCluster",
+                    message="2 of 3 replicas ready",
+                ),
+            ],
+        ),
+    ),
+    ComposeCase(
+        name="ZeroReplicas",
+        reason=(
+            "A deployment of zero replicas declares no requirements, composes nothing, and reports NoReplicasDesired."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_deployment(
+                    replicas=0,
+                    priority_class_name=None,
+                    tolerations=None,
+                    template_labels=None,
+                    cluster_selector=None,
+                    model_cache=None,
+                    serving_mode=None,
+                    endpoint_picker=None,
+                    sidecar=None,
+                    engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
+                    args=["--model=Qwen/Qwen3-0.6B"],
+                ),
+            ),
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                composite=_desired_model_deployment(
+                    total_replicas=0, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_TRUE
+                ),
             ),
             context=structpb.Struct(),
             conditions=[
@@ -745,11 +3759,13 @@ COMPOSE_CASES = [
     # The scale-down is announced while the replica and endpoint still exist.
     ComposeCase(
         name="ScaleToZero",
-        reason="Scaling a running deployment to zero prunes its replica and endpoint, and announces the scale-down.",
+        reason=("Scaling a running deployment to zero prunes its replica and endpoint, and announces the scale-down."),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=0,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache=None,
@@ -757,28 +3773,34 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
                 resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                    "endpoint-cluster-a-0": _observed_endpoint(),
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector=None,
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
+                    "endpoint-0": _observed_endpoint(),
                 },
             ),
-            required_resources={
-                "clusters": fnv1.Resources(),
-                "all-replicas": fnv1.Resources(),
-            },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=0, ready_replicas=0, ready=fnv1.READY_TRUE),
+                composite=_desired_model_deployment(
+                    total_replicas=0, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_TRUE
+                ),
             ),
             results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scaled to zero: removing all replicas",
-                ),
+                fnv1.Result(severity=fnv1.SEVERITY_NORMAL, message="Scaled to zero: removing all replicas"),
             ],
             context=structpb.Struct(),
             conditions=[
@@ -799,587 +3821,22 @@ COMPOSE_CASES = [
                     status=fnv1.STATUS_CONDITION_TRUE,
                     reason="NoReplicasDesired",
                     message="0 replicas desired",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="ReplicaReady",
-        reason="A replica observed serving and Ready keeps its place and its endpoint, and the deployment reports all replicas ready.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                    "endpoint-cluster-a-0": _observed_endpoint(),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_UNSPECIFIED),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_TRUE,
-                    ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        }
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="Serving",
-                    message="1 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="AllReplicasReady",
-                    message="1 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="NoGatewayHostname",
-        reason=(
-            "A Ready replica on a cluster whose gateway has no hostname gets no endpoint, so the deployment "
-            "isn't serving or Ready."
-        ),
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname=None,
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_TRUE,
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="WaitingForGateway",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="WaitingForGateway",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="PartiallyScheduled",
-        reason=(
-            "A deployment that could place only one of its two replicas serves from the one it placed but isn't "
-            "scheduled or ready, even with that replica at full capacity."
-        ),
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=2,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                    "endpoint-cluster-a-0": _observed_endpoint(),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=1,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_TRUE,
-                    ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        }
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="InsufficientCapacity",
-                    message="Scheduled 1 of 2 replicas (checked 1 clusters)",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="Serving",
-                    message="1 of 2 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="1 of 2 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="ReplicaDegraded",
-        reason=(
-            "A replica that's serving but not at full capacity, such as one with a failed copy, keeps its endpoint, "
-            "and the deployment reports it serving but not ready."
-        ),
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=False, serving=True),
-                    "endpoint-cluster-a-0": _observed_endpoint(),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        }
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="Serving",
-                    message="1 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Degraded",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # Either the missing hostname or the missing conditions alone would hold
-    # back the endpoint, so this pins neither. NoGatewayHostname pins the
-    # hostname.
-    ComposeCase(
-        name="ClusterOffline",
-        reason="A replica stays on its cluster while the cluster is offline, and gets no endpoint, with no gateway hostname on the cluster and no conditions on the replica.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=None, serving=None),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=False,
-                            gateway_hostname=None,
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="ClusterDeleted",
-        reason="A replica whose cluster no longer exists is re-placed on another cluster.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-b",
-                            ready=True,
-                            gateway_hostname="cluster-b.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-b-0": _composed_replica(
-                        name="my-model-f0b76",
-                        cluster="cluster-b",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-b",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-b",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
                 ),
             ],
         ),
     ),
     ComposeCase(
         name="ModelCacheRef",
-        reason="A deployment's modelCacheRef is copied onto its replica, and ModelCacheResolved reports the cache resolved.",
+        reason=(
+            "A deployment's modelCacheRef is copied onto its replica, and ModelCacheResolved reports the cache "
+            "resolved."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache="qwen",
@@ -1387,39 +3844,28 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=True,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
                 "cache": fnv1.Resources(items=[_cache(cluster_selector=None)]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
                 resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector=None,
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
                         model_cache="qwen",
                         serving_mode=None,
                         endpoint_picker=None,
@@ -1430,45 +3876,35 @@ COMPOSE_CASES = [
                     ),
                 },
             ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
+                    "bindings": _bindings_selector(),
+                    "cache": _cache_selector(),
                 },
             ),
             conditions=[
                 fnv1.Condition(
-                    type="ModelCacheResolved", status=fnv1.STATUS_CONDITION_TRUE, reason="ModelCacheResolved"
+                    type="ModelCacheResolved",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="ModelCacheResolved",
                 ),
                 fnv1.Condition(
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas serving",
                 ),
                 fnv1.Condition(
                     type="ReplicasReady",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas ready",
                 ),
             ],
@@ -1478,51 +3914,42 @@ COMPOSE_CASES = [
     # replica must never land where the cache isn't.
     ComposeCase(
         name="CacheClusterSelector",
-        reason="The clusters requirement selects the labels of both the deployment's and the cache's clusterSelector.",
+        reason=("A replica's cluster selector is its deployment's narrowed to the clusters its ModelCache stages to."),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
-                    cluster_selector=v1alpha1.ClusterSelector(matchLabels={"region": "us-east"}),
+                    cluster_selector=v1alpha1.ClusterSelector(matchLabels={"tier": "gpu"}),
                     model_cache="qwen",
                     serving_mode=None,
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=True,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-                "cache": fnv1.Resources(items=[_cache(cluster_selector={"matchLabels": {"tier": "gpu"}})]),
+                "bindings": fnv1.Resources(),
+                "cache": fnv1.Resources(items=[_cache(cluster_selector={"matchLabels": {"region": "us-east"}})]),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
                 resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector={"tier": "gpu", "region": "us-east"},
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
                         model_cache="qwen",
                         serving_mode=None,
                         endpoint_picker=None,
@@ -1533,342 +3960,24 @@ COMPOSE_CASES = [
                     ),
                 },
             ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="InferenceCluster",
-                        match_labels=fnv1.MatchLabels(labels={"region": "us-east", "tier": "gpu"}),
-                    ),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
+                    "bindings": _bindings_selector(),
+                    "cache": _cache_selector(),
                 },
             ),
             conditions=[
                 fnv1.Condition(
-                    type="ModelCacheResolved", status=fnv1.STATUS_CONDITION_TRUE, reason="ModelCacheResolved"
+                    type="ModelCacheResolved",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="ModelCacheResolved",
                 ),
                 fnv1.Condition(
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # compose-model-cache stages only onto clusters that report cache
-    # storage, so a cluster that reports none can't host the replica's PVC.
-    ComposeCase(
-        name="CacheStorageRequired",
-        reason="A cached replica skips cluster-a, which has no cache storage, for cluster-b, though cluster-a would win the tiebreak by name.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache="qwen",
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        ),
-                        _cluster(
-                            name="cluster-b",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=True,
-                            placement_labels=None,
-                        ),
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-                "cache": fnv1.Resources(items=[_cache(cluster_selector=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-b-0": _composed_replica(
-                        name="my-model-f0b76",
-                        cluster="cluster-b",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-b",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache="qwen",
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-b",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ModelCacheResolved", status=fnv1.STATUS_CONDITION_TRUE, reason="ModelCacheResolved"
-                ),
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # A replica placed before #186 was fixed, or before its cluster lost cache
-    # storage, can be running on a cluster without it. Its PVC never appears,
-    # so it's re-placed the way a replica is when the cache's selector stops
-    # matching.
-    ComposeCase(
-        name="RunningWithoutStorage",
-        reason="A cached replica running on a cluster without cache storage is re-placed on a cluster with it.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache="qwen",
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        ),
-                        _cluster(
-                            name="cluster-b",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=True,
-                            placement_labels=None,
-                        ),
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-                "cache": fnv1.Resources(items=[_cache(cluster_selector=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-b-0": _composed_replica(
-                        name="my-model-f0b76",
-                        cluster="cluster-b",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-b",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache="qwen",
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-b",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ModelCacheResolved", status=fnv1.STATUS_CONDITION_TRUE, reason="ModelCacheResolved"
-                ),
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="NoCacheStorage",
-        reason="When no candidate cluster has cache storage nothing is placed, and ReplicasScheduled says so rather than blaming capacity.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache="qwen",
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-                "cache": fnv1.Resources(items=[_cache(cluster_selector=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=0, ready_replicas=0, ready=fnv1.READY_FALSE),
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ModelCacheResolved", status=fnv1.STATUS_CONDITION_TRUE, reason="ModelCacheResolved"
-                ),
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="NoCacheStorage",
-                    message="0 of 1 replicas scheduled: no candidate cluster has storage for ModelCache qwen",
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
@@ -1885,19 +3994,18 @@ COMPOSE_CASES = [
             ],
         ),
     ),
-    # An unfetched cache leaves the footprint unknown, so with no replicas to
-    # retain the function holds off placing any rather than risk landing them
-    # outside it. The wait is transient and self-clearing, so it's a
-    # condition, not an event. The cluster and replica requirements are still
-    # declared so the cache can resolve alongside them. The request has no
-    # "cache" required resource, which is what marks it unresolved.
     ComposeCase(
         name="CacheUnresolved",
-        reason="Until Crossplane fetches the referenced cache no replica is placed, and ModelCacheResolved reports ModelCacheUnresolved.",
+        reason=(
+            "Until Crossplane fetches the referenced cache no replica is created, and ModelCacheResolved reports "
+            "ModelCacheUnresolved."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache="qwen",
@@ -1905,41 +4013,26 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=0, ready_replicas=0, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=0, ready_replicas=0, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
             ),
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
+                    "bindings": _bindings_selector(),
+                    "cache": _cache_selector(),
                 },
             ),
             conditions=[
@@ -1953,7 +4046,7 @@ COMPOSE_CASES = [
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="ModelCacheUnresolved",
-                    message="0 of 1 replicas scheduled: placement waits for ModelCache qwen",
+                    message="0 of 1 replicas scheduled: replica creation waits for ModelCache qwen",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
@@ -1972,15 +4065,21 @@ COMPOSE_CASES = [
     ),
     # The "cache" requirement resolves but matches nothing. The cache only
     # matters when loading weights, which already happened, so its
-    # disappearance must not tear the deployment down: the scheduler keeps a
-    # placed replica even while it may not place new ones.
+    # disappearance must not tear the deployment down: a replica keeps the
+    # cluster selector it has, though the deployment may not create new ones.
     ComposeCase(
         name="CacheDeleted",
-        reason="When the referenced cache is deleted the running replica keeps its place and endpoint, ModelCacheResolved reports ModelCacheNotFound, and the deployment isn't Ready because it can't place a replacement.",
+        reason=(
+            "When the referenced cache is deleted the running replica keeps its endpoint and cluster selector, "
+            "ModelCacheResolved reports ModelCacheNotFound, and the deployment isn't Ready because it can't "
+            "create a replacement."
+        ),
         req=fnv1.RunFunctionRequest(
             observed=fnv1.State(
                 composite=_model_deployment(
                     replicas=1,
+                    priority_class_name=None,
+                    tolerations=None,
                     template_labels=None,
                     cluster_selector=None,
                     model_cache="qwen",
@@ -1988,42 +4087,58 @@ COMPOSE_CASES = [
                     endpoint_picker=None,
                     sidecar=None,
                     engines=[{"name": "main"}],
+                    selector_cel='device.driver == "gpu.nvidia.com"',
                     args=["--model=Qwen/Qwen3-0.6B"],
                 ),
                 resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
+                    "replica-0": _observed_replica(
+                        name="my-model-0",
+                        index=0,
+                        created="2026-12-02T09:00:00Z",
+                        cluster_selector={"region": "us-east"},
+                        binding_uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                        remote_name="my-model-0-e0b47",
+                        scheduled=None,
+                        ready=True,
+                        serving=True,
+                    ),
                 },
             ),
             required_resources={
-                "clusters": fnv1.Resources(
+                "bindings": fnv1.Resources(
                     items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
+                        _binding(
+                            name="my-model-0",
+                            cluster="cluster-a",
+                            uid="96065e0d-8fd5-4960-8d6f-e55337a9b40b",
+                            created="2026-12-02T09:00:00Z",
+                            drain=None,
                         )
                     ]
                 ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
+                "cluster-cluster-a": fnv1.Resources(
+                    items=[
+                        _cluster(
+                            name="cluster-a", gateway_hostname="cluster.clusters.example.com", placement_labels=None
+                        )
+                    ]
+                ),
                 "cache": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=1, waiting_replicas=0, ready=fnv1.READY_FALSE
+                ),
                 resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
+                    "replica-0": _composed_replica(
+                        name="my-model-0",
+                        priority_class_name=None,
+                        cluster_selector={"region": "us-east"},
+                        tolerations=None,
+                        labels={"modelplane.ai/deployment": "my-model", "modelplane.ai/replica-index": "0"},
                         model_cache="qwen",
                         serving_mode=None,
                         endpoint_picker=None,
@@ -2032,32 +4147,26 @@ COMPOSE_CASES = [
                         args=["--model=Qwen/Qwen3-0.6B"],
                         ready=fnv1.READY_TRUE,
                     ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
+                    "endpoint-0": _composed_endpoint(
+                        name="my-model-0",
+                        remote_name="my-model-0-e0b47",
                         labels={
                             "modelplane.ai/deployment": "my-model",
                             "modelplane.ai/cluster": "cluster-a",
                             "modelplane.ai/replica-index": "0",
-                        }
+                        },
                     ),
                 },
             ),
             results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_WARNING,
-                    message="ModelCache qwen not found; holding replica placement",
-                ),
+                fnv1.Result(severity=fnv1.SEVERITY_WARNING, message="ModelCache qwen not found; creating no replicas"),
             ],
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                    "cache": fnv1.ResourceSelector(
-                        api_version="modelplane.ai/v1alpha1",
-                        kind="ModelCache",
-                        match_name="qwen",
-                        namespace="ml-team",
-                    ),
+                    "bindings": _bindings_selector(),
+                    "cluster-cluster-a": _cluster_selector(),
+                    "cache": _cache_selector(),
                 },
             ),
             conditions=[
@@ -2065,13 +4174,13 @@ COMPOSE_CASES = [
                     type="ModelCacheResolved",
                     status=fnv1.STATUS_CONDITION_FALSE,
                     reason="ModelCacheNotFound",
-                    message="ModelCache qwen not found; holding replica placement",
+                    message="ModelCache qwen not found; creating no replicas",
                 ),
                 fnv1.Condition(
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
+                    reason="AllReplicasScheduled",
+                    message="1 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
@@ -2084,644 +4193,6 @@ COMPOSE_CASES = [
                     status=fnv1.STATUS_CONDITION_TRUE,
                     reason="AllReplicasReady",
                     message="1 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    ComposeCase(
-        name="TwoReplicasOneCluster",
-        reason="Two replicas placed on one cluster compose as two distinct ModelReplicas.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=2,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=None,
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=2, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=None,
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                    "replica-cluster-a-1": _composed_replica(
-                        name="my-model-609c5",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "1",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=None,
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 2 replicas across 1 clusters: cluster-a",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 2 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 2 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 2 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # compose-model-replica reads serving and each engine's phase to pick
-    # disaggregated routing, which role-labels the phase engines. The picker
-    # and the sidecar are the user's, so they reach the replica as written.
-    ComposeCase(
-        name="PrefillDecode",
-        reason=(
-            "A PrefillDecode deployment copies its serving mode, default port, endpoint picker, each engine's phase, "
-            "and the containers beside its engines onto the replica."
-        ),
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode="PrefillDecode",
-                    endpoint_picker={
-                        "template": {
-                            "spec": {
-                                "containers": [
-                                    {
-                                        "name": "epp",
-                                        "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
-                                        "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
-                                    }
-                                ]
-                            }
-                        },
-                        "config": {"kind": "EndpointPickerConfig", "plugins": [{"type": "always-disagg-pd-decider"}]},
-                    },
-                    sidecar={
-                        "name": "sidecar",
-                        "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
-                        "args": ["--kv-connector=nixlv2"],
-                        "ports": [{"containerPort": 8000}],
-                    },
-                    engines=[{"name": "prefill", "phase": "Prefill"}, {"name": "decode", "phase": "Decode"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode="PrefillDecode",
-                        endpoint_picker={
-                            "template": {
-                                "spec": {
-                                    "containers": [
-                                        {
-                                            "name": "epp",
-                                            "image": "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0",
-                                            "args": ["--pool-name=$(MODELPLANE_POOL_NAME)"],
-                                        }
-                                    ]
-                                }
-                            },
-                            "config": {
-                                "kind": "EndpointPickerConfig",
-                                "plugins": [{"type": "always-disagg-pd-decider"}],
-                            },
-                        },
-                        sidecar={
-                            "name": "sidecar",
-                            "image": "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0",
-                            "args": ["--kv-connector=nixlv2"],
-                            "ports": [{"containerPort": 8000}],
-                        },
-                        engines=[
-                            {"name": "prefill", "phase": "Prefill"},
-                            {"name": "decode", "phase": "Decode"},
-                        ],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # The observed, Ready replica lets the endpoint compose this reconcile.
-    ComposeCase(
-        name="TemplateLabels",
-        reason="A deployment's template labels land on the replica and its endpoint, alongside the labels Modelplane manages.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels={"tier": "prod", "team": "search"},
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_UNSPECIFIED),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "tier": "prod",
-                            "team": "search",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_TRUE,
-                    ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
-                        labels={
-                            "tier": "prod",
-                            "team": "search",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        }
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="Serving",
-                    message="1 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="AllReplicasReady",
-                    message="1 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # The XRD's CEL rejects a template label under the modelplane.ai/
-    # prefix, but the invariant lives in the function too: managed labels
-    # are stamped last, so they win even if that CEL rule is relaxed or the
-    # function is reused elsewhere.
-    ComposeCase(
-        name="ManagedLabelWins",
-        reason="A template label with the same key as a managed label is overridden by the managed one.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels={"modelplane.ai/cluster": "wrong", "tier": "prod"},
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "tier": "prod",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # Placement labels are the endpoint half of residency. A ModelService
-    # selects endpoints by label, so without them a region-scoped service
-    # can't select its own replicas, and nobody can label them by hand because
-    # Modelplane owns them. The gateway half is an InferenceGateway's
-    # serviceSelector.
-    ComposeCase(
-        name="PlacementLabels",
-        reason="A cluster's placement labels land on the replica composed there and on its endpoint.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels=None,
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-                resources={
-                    "replica-cluster-a-0": _observed_replica(ready=True, serving=True),
-                },
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels={"example.org/region": "eu"},
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(items=[_observed_replica(ready=None, serving=None)]),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=1, ready=fnv1.READY_UNSPECIFIED),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "example.org/region": "eu",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_TRUE,
-                    ),
-                    "endpoint-cluster-a-0": _composed_endpoint(
-                        labels={
-                            "example.org/region": "eu",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        }
-                    ),
-                },
-            ),
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="ReplicasCreated",
-                    message="Scheduled 1 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="Serving",
-                    message="1 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_TRUE,
-                    reason="AllReplicasReady",
-                    message="1 of 1 replicas ready",
-                ),
-            ],
-        ),
-    ),
-    # The cluster is the authority on where it is, so its placement
-    # labels are stamped after the deployment's own template labels.
-    ComposeCase(
-        name="PlacementLabelWins",
-        reason="A cluster's placement label overrides a template label of the same key.",
-        req=fnv1.RunFunctionRequest(
-            observed=fnv1.State(
-                composite=_model_deployment(
-                    replicas=1,
-                    template_labels={"example.org/region": "wrong"},
-                    cluster_selector=None,
-                    model_cache=None,
-                    serving_mode=None,
-                    endpoint_picker=None,
-                    sidecar=None,
-                    engines=[{"name": "main"}],
-                    args=["--model=Qwen/Qwen3-0.6B"],
-                ),
-            ),
-            required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels={"example.org/region": "eu"},
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
-            },
-        ),
-        want=fnv1.RunFunctionResponse(
-            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
-            desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
-                resources={
-                    "replica-cluster-a-0": _composed_replica(
-                        name="my-model-5ab63",
-                        cluster="cluster-a",
-                        labels={
-                            "example.org/region": "eu",
-                            "modelplane.ai/deployment": "my-model",
-                            "modelplane.ai/cluster": "cluster-a",
-                            "modelplane.ai/replica-index": "0",
-                        },
-                        model_cache=None,
-                        serving_mode=None,
-                        endpoint_picker=None,
-                        sidecar=None,
-                        engines=[{"name": "main"}],
-                        args=["--model=Qwen/Qwen3-0.6B"],
-                        ready=fnv1.READY_UNSPECIFIED,
-                    ),
-                },
-            ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
-            context=structpb.Struct(),
-            requirements=fnv1.Requirements(
-                resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
-                },
-            ),
-            conditions=[
-                fnv1.Condition(
-                    type="ReplicasScheduled",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
-                ),
-                fnv1.Condition(
-                    type="ReplicasServing",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas serving",
-                ),
-                fnv1.Condition(
-                    type="ReplicasReady",
-                    status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
-                    message="0 of 1 replicas ready",
                 ),
             ],
         ),
@@ -2820,42 +4291,30 @@ COMPOSE_CASES = [
                 ),
             ),
             required_resources={
-                "clusters": fnv1.Resources(
-                    items=[
-                        _cluster(
-                            name="cluster-a",
-                            ready=True,
-                            gateway_hostname="cluster.clusters.example.com",
-                            nodes=2,
-                            cache_storage=False,
-                            placement_labels=None,
-                        )
-                    ]
-                ),
-                "all-replicas": fnv1.Resources(),
+                "bindings": fnv1.Resources(),
             },
         ),
         want=fnv1.RunFunctionResponse(
             meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
             desired=fnv1.State(
-                composite=_desired_model_deployment(total_replicas=1, ready_replicas=0, ready=fnv1.READY_FALSE),
+                composite=_desired_model_deployment(
+                    total_replicas=1, ready_replicas=0, waiting_replicas=1, ready=fnv1.READY_FALSE
+                ),
                 resources={
-                    "replica-cluster-a-0": fnv1.Resource(
+                    "replica-0": fnv1.Resource(
                         resource=resource.dict_to_struct(
                             {
                                 "apiVersion": "modelplane.ai/v1alpha1",
                                 "kind": "ModelReplica",
                                 "metadata": {
-                                    "name": "my-model-5ab63",
+                                    "name": "my-model-0",
                                     "namespace": "ml-team",
                                     "labels": {
                                         "modelplane.ai/deployment": "my-model",
-                                        "modelplane.ai/cluster": "cluster-a",
                                         "modelplane.ai/replica-index": "0",
                                     },
                                 },
                                 "spec": {
-                                    "clusterName": "cluster-a",
                                     "engines": [
                                         {
                                             "name": "main",
@@ -2863,15 +4322,17 @@ COMPOSE_CASES = [
                                             "members": [
                                                 {
                                                     "role": "Standalone",
-                                                    "nodePoolName": "default",
-                                                    "deviceRequests": [
-                                                        {
-                                                            "name": "gpu",
-                                                            "deviceClassName": "gpu.nvidia.com",
-                                                            "count": 1,
-                                                            "selectors": [{"cel": 'device.driver == "gpu.nvidia.com"'}],
-                                                        }
-                                                    ],
+                                                    "nodeSelector": {
+                                                        "devices": [
+                                                            {
+                                                                "name": "gpu",
+                                                                "count": 1,
+                                                                "selectors": [
+                                                                    {"cel": 'device.driver == "gpu.nvidia.com"'}
+                                                                ],
+                                                            }
+                                                        ]
+                                                    },
                                                     "template": {
                                                         "spec": {
                                                             "volumes": [
@@ -2924,36 +4385,29 @@ COMPOSE_CASES = [
                     ),
                 },
             ),
-            results=[
-                fnv1.Result(
-                    severity=fnv1.SEVERITY_NORMAL,
-                    message="Scheduled 1 replicas across 1 clusters: cluster-a",
-                ),
-            ],
             context=structpb.Struct(),
             requirements=fnv1.Requirements(
                 resources={
-                    "clusters": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="InferenceCluster"),
-                    "all-replicas": fnv1.ResourceSelector(api_version="modelplane.ai/v1alpha1", kind="ModelReplica"),
+                    "bindings": _bindings_selector(),
                 },
             ),
             conditions=[
                 fnv1.Condition(
                     type="ReplicasScheduled",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="Scheduling",
-                    message="Created 0 of 1 replicas",
+                    reason="Pending",
+                    message="0 of 1 replicas scheduled",
                 ),
                 fnv1.Condition(
                     type="ReplicasServing",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas serving",
                 ),
                 fnv1.Condition(
                     type="ReplicasReady",
                     status=fnv1.STATUS_CONDITION_FALSE,
-                    reason="ModelStarting",
+                    reason="NoReplicasScheduled",
                     message="0 of 1 replicas ready",
                 ),
             ],
@@ -2964,7 +4418,7 @@ COMPOSE_CASES = [
 
 @pytest.mark.parametrize("case", COMPOSE_CASES, ids=lambda case: case.name)
 def test_compose(case: ComposeCase) -> None:
-    """RunFunction fans out ModelReplicas and, once they're Ready, ModelEndpoints."""
+    """RunFunction fans a deployment out to replicas and endpoints, and reports what its replicas' bindings say."""
     got = asyncio.run(fn.FunctionRunner().RunFunction(case.req, None))
     assert _to_dict(got) == _to_dict(case.want), case.reason
 

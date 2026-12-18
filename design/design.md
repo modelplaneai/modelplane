@@ -732,6 +732,13 @@ and the replica's endpoint is dropped from routing while the cluster has
 no gateway address. If the cluster is deleted entirely the scheduler
 re-places the replica on another viable cluster.
 
+> [!NOTE]
+> [Scheduling a fleet with more work than GPUs](./fleet-scheduling.md) changes
+> this. A ModelReplica no longer has a `spec.clusterName`. It exists before it
+> has a cluster, and a ModelReplicaBinding records where a FleetScheduler places
+> it. A placed replica can move when it's preempted or its cluster stops
+> suiting it.
+
 The `ModelReplica` is the intermediate representation between the user-facing
 ModelDeployment and the cluster-level serving workload. The composition function
 maps the ModelReplica's engines and serving config to the appropriate
@@ -868,6 +875,11 @@ When an ML team creates a ModelDeployment:
 4. The service function reads the InferenceGateway and matched ModelEndpoints,
    and composes routing resources on the control plane.
 
+> [!NOTE]
+> [Scheduling a fleet with more work than GPUs](./fleet-scheduling.md) changes
+> this. The deploy function composes replicas without placing them, and a
+> FleetScheduler places every replica in the fleet in one order, by priority.
+
 The fleet scheduler places each ModelReplica on one InferenceCluster. It is
 really co-scheduling a set of engines to a single cluster: the unit of pool
 placement is the engine. Every member of an engine lands on one pool, but
@@ -930,6 +942,11 @@ The ModelDeployment XRD declares a Kubernetes scale subresource
 Deployment and LeaderWorkerSet report `status.replicas` as the observed total and
 keep readiness in a separate field. Autoscaling is opt-in via `kubectl scale` or a
 separate KEDA `ScaledObject` (or similar).
+
+> [!NOTE]
+> [Scheduling a fleet with more work than GPUs](./fleet-scheduling.md) changes
+> this. `status.replicas.total` counts every replica, including those waiting
+> for a cluster.
 
 ## Alternatives considered
 

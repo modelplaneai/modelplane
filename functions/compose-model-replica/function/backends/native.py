@@ -31,6 +31,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 
+from function import placed
 from function.backends import base
 
 # Stop an old copy before starting its replacement, one copy at a time, as a
@@ -47,8 +48,8 @@ _ROLLING_UPDATE = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "ma
 class NativeBackend:
     def build(
         self,
-        replica: v1alpha1.ModelReplica,
-        engine: v1alpha1.Engine,
+        replica: placed.ModelReplica,
+        engine: placed.Engine,
         provider_config: str,
         serving_label: str,
         stack: str,

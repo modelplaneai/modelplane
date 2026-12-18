@@ -68,7 +68,7 @@ def _crds(filename: str) -> list[dict[str, Any]]:
 def _kai_queue(name: str, parent: str | None) -> dict[str, Any]:
     """A KAI Queue with unbounded quotas.
 
-    Modelplane's own scheduler (compose-model-deployment) already
+    Modelplane's own scheduler (compose-fleet-scheduler) already
     decides what fits on a cluster; KAI's queue is just the admission
     point its gang-scheduler requires. Quotas of -1 mean unbounded.
     """
@@ -108,6 +108,25 @@ COMPONENTS: list[Component] = [
         # The Queue CRs below depend on this chart: KAI must serve the
         # Queue CRD and its webhook before they are first applied.
         wait=True,
+        # Which replicas stop to make room is the fleet's decision, so KAI
+        # has the actions that evict one gang for the sake of others turned
+        # off: preempt and reclaim stop one to make room for another, and
+        # consolidation moves one to pack the cluster. stalegangeviction
+        # stays on. It evicts a gang that has had some pods running, but
+        # fewer than its minimum, for a grace period, which KAI does to stop
+        # partial gangs deadlocking a cluster. Each gang is also labelled
+        # non-preemptible, but Grove's KAI backend drops the label before
+        # ai-dynamo/grove#992 (see compose-model-replica's
+        # GROVE_PREEMPTIBILITY_LABEL).
+        values={
+            "scheduler": {
+                "actions": {
+                    "preempt": {"enabled": False},
+                    "reclaim": {"enabled": False},
+                    "consolidation": {"enabled": False},
+                },
+            },
+        },
     ),
     # KAI refuses to schedule a pod whose queue doesn't exist. Its chart
     # installs a default hierarchy, but nothing ties Modelplane's

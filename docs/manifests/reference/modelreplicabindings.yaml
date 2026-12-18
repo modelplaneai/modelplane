@@ -1,0 +1,23 @@
+# A FleetScheduler composes one ModelReplicaBinding for each ModelReplica it
+# places, with the replica's name and namespace. A replica that waits has no
+# binding. The FleetScheduler sets the labels. Avoid creating them directly.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelReplicaBinding
+metadata:
+  name: qwen3-8b-2
+  namespace: ml-team
+  labels:
+    modelplane.ai/cluster: eks-l4
+    modelplane.ai/deployment: qwen3-8b
+    modelplane.ai/fleet-scheduler: default
+spec:
+  clusterName: eks-l4
+  priorityClassName: production
+  engines:
+    - name: qwen3-8b
+      nodePoolName: gpu-l4
+      members:
+        - role: Standalone
+          deviceRequests:
+            - name: gpu
+              deviceClassName: gpu.nvidia.com

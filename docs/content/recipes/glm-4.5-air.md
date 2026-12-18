@@ -35,6 +35,10 @@ platform side first, then the ML side.
 
 ## Platform
 
+Placing the model also takes a
+[`FleetScheduler`]({{< ref "/platform/fleet-scheduler.md" >}}). Without one, its
+replicas wait.
+
 {{< manifests "recipes/glm-4.5-air/inference-class.yaml" >}}
 
 {{< manifests "recipes/glm-4.5-air/inference-cluster.yaml" >}}

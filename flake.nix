@@ -51,12 +51,12 @@
       # The composition functions that make up Modelplane.
       functionNames = [
         "compose-aks-cluster"
-        "compose-capacity-reservation"
         "compose-civo-cluster"
         "compose-coreweave-cluster"
+        "compose-data-resource"
         "compose-eks-cluster"
+        "compose-fleet-scheduler"
         "compose-gke-cluster"
-        "compose-inference-class"
         "compose-inference-cluster"
         "compose-inference-gateway"
         "compose-metric-mapping"

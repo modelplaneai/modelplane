@@ -42,6 +42,7 @@ from crossplane.function.proto.v1 import run_function_pb2 as fnv1
 from models.ai.modelplane.modelreplica import v1alpha1
 from models.io.crossplane.m.kubernetes.object import v1alpha1 as k8sobjv1alpha1
 
+from function import placed
 from function.backends import base
 
 # Label set only on the LWS leader pod. The Service selects on it so traffic
@@ -52,8 +53,8 @@ _LABEL_ROLE = "modelplane.ai/lws-role"
 class LLMDBackend:
     def build(
         self,
-        replica: v1alpha1.ModelReplica,
-        engine: v1alpha1.Engine,
+        replica: placed.ModelReplica,
+        engine: placed.Engine,
         provider_config: str,
         serving_label: str,
         # Named to match the Backend protocol so a keyword call works on every
@@ -76,7 +77,7 @@ class LLMDBackend:
         cache_volumes, cache_volume_mounts = base.cache_mounts(replica)
         port = base.serving_port(replica)
 
-        def container(member: v1alpha1.Member, *, serving: bool) -> dict:
+        def container(member: placed.Member, *, serving: bool) -> dict:
             engine_container = base.engine_container(member)
             args = list(engine_container.args or [])
             c = {
@@ -115,7 +116,7 @@ class LLMDBackend:
                     c["readinessProbe"] = engine_container.readinessProbe.model_dump(exclude_none=True)
             return c
 
-        def pod_spec(member: v1alpha1.Member, c: dict) -> dict:
+        def pod_spec(member: placed.Member, c: dict) -> dict:
             spec = base.pod_spec(member, c, cache_volumes)
             # Every pod pins to its member's scheduled pool and, if the member
             # claims devices, claims GPUs via the member's DRA template (one

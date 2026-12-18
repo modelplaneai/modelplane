@@ -235,7 +235,7 @@ layers reject the mismatch:
    typo'd or not-yet-supported driver lands here too; unknown and unsupported
    are the same failure. On Existing nothing lands here at all (see
    "Supported drivers per cloud"). A class is not checked on its own —
-   `compose-inference-class` stays a pass-through — so an unsupported driver
+   `compose-data-resource` stays a pass-through — so an unsupported driver
    surfaces when a cluster references the class, the first moment it could
    do harm, and the per-cloud table has a single hand-kept mirror. The gate
    stops with a fatal result, because it can fire on a cluster that is

@@ -9,5 +9,5 @@ spec:
   mode: Pipeline
   pipeline:
   - functionRef:
-      name: modelplane-modelplanecompose-capacity-reservation
-    step: compose-capacity-reservation
+      name: modelplane-modelplanecompose-data-resource
+    step: compose-data-resource

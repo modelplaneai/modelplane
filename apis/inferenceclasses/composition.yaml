@@ -9,5 +9,5 @@ spec:
   mode: Pipeline
   pipeline:
   - functionRef:
-      name: modelplane-modelplanecompose-inference-class
-    step: compose-inference-class
+      name: modelplane-modelplanecompose-data-resource
+    step: compose-data-resource

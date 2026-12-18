@@ -1,12 +1,13 @@
 ---
 title: Build the platform
 weight: 30
-description: Set up the gateway, give the control plane cloud credentials, and provision your first GPU cluster.
+description: Give the control plane cloud credentials, provision your first GPU cluster, and set up the gateway and the fleet scheduler.
 ---
-This is the platform team's side of Modelplane. You set up the gateway that
-fronts your models, give the control plane credentials for your cloud account,
-and register your first GPU cluster: a hardware profile published as an
-`InferenceClass` and an `InferenceCluster` that offers it.
+This is the platform team's side of Modelplane. You give the control plane
+credentials for your cloud account and register your first GPU cluster: a
+hardware profile published as an `InferenceClass` and an `InferenceCluster` that
+offers it. You also set up the gateway that fronts your models, and the
+`FleetScheduler` that places them.
 
 In the next step, the ML team will create a model deployment that schedules
 against this capacity without knowing which cluster it runs on.
@@ -409,8 +410,26 @@ Wait until the gateway is ready:
 kubectl wait --for=condition=Ready ig/public --timeout=5m
 ```
 
-With the cluster registered and a gateway in front of it, the ML team can deploy
-a model.
+## Create the FleetScheduler
+
+The `FleetScheduler` decides which cluster each model replica runs on. Without
+one, nothing is placed, and the ML team's replicas wait with the reason
+`NoFleetScheduler`. A fleet normally has one. This one selects every cluster and
+every namespace:
+
+{{< manifests "getting-started/fleet-scheduler.yaml" >}}
+
+Wait until it's ready:
+
+```bash
+kubectl wait --for=condition=Ready fleetscheduler/default --timeout=2m
+```
+
+[Set Up the Fleet Scheduler]({{< ref "/platform/fleet-scheduler" >}}) covers
+choosing the clusters and namespaces a scheduler selects.
+
+With the cluster registered, a gateway in front of it and a scheduler to place
+models, the ML team can deploy a model.
 
 ## Next step
 
