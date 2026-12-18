@@ -22,7 +22,9 @@ testdata/scrapes/ records what one component version publishes, taken by
 hack/scrape_fixture.py from the /metrics of a running pod that had served
 requests, so that every labelled series exists: every name, and each
 histogram's bucket boundaries. When bumping a version, scrape it into a file of
-its own and add a case for it.
+its own and add a case for it. If the bump changes the buckets of a histogram a
+mapping reads, replace the old version's case instead, since
+test_histogram_layouts fails while both are there.
 """
 
 import collections
@@ -147,11 +149,15 @@ PUBLISHED_CASES = [
         file="sglang-v0.5.12.post1.json",
         want=["sglang:num_retracted_requests_total"],
     ),
+    # Only the picker Modelplane pins. v1.1.0 adds 0.2, 0.5 and 1 s buckets to
+    # the scheduler latency histogram, so a v0.9.0 case beside it would fail
+    # test_histogram_layouts. A user-authored picker of another version skews
+    # the quantile in the same way any component with other buckets does.
     PublishedCase(
         name="Picker",
-        reason="The llm-d endpoint picker v0.9.0 publishes every name the picker mapping reads.",
+        reason="The llm-d endpoint picker v1.1.0 publishes every name the picker mapping reads.",
         mapping="modelplane-picker",
-        file="picker-v0.9.0.json",
+        file="picker-v1.1.0.json",
         want=[],
     ),
     PublishedCase(
