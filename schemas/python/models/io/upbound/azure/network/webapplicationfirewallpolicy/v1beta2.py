@@ -218,7 +218,7 @@ class PolicySettings(BaseModel):
     """
     fileUploadEnforcement: bool | None = None
     """
-    - Whether the firewall should block a request with upload size greater then file_upload_limit_in_mb.
+    - Whether the firewall should block a request with upload size greater then file_upload_limit_in_mb. Defaults to true.
     """
     fileUploadLimitInMb: float | None = None
     """

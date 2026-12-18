@@ -118,8 +118,8 @@ class ForProvider(BaseModel):
     """
     version: str | None = None
     """
-    (String) Kubernetes version ID, e.g. 1.31. You can list available version IDs with upctl kubernetes versions.
-    Kubernetes version ID, e.g. `1.31`. You can list available version IDs with `upctl kubernetes versions`.
+    (String) Kubernetes version ID, e.g. 1.36. You can list available version IDs with upctl kubernetes versions.
+    Kubernetes version ID, e.g. `1.36`. You can list available version IDs with `upctl kubernetes versions`.
 
     Note that when changing the cluster version, `upgrade_strategy` will be taken into account.
     """
@@ -186,8 +186,8 @@ class InitProvider(BaseModel):
     """
     version: str | None = None
     """
-    (String) Kubernetes version ID, e.g. 1.31. You can list available version IDs with upctl kubernetes versions.
-    Kubernetes version ID, e.g. `1.31`. You can list available version IDs with `upctl kubernetes versions`.
+    (String) Kubernetes version ID, e.g. 1.36. You can list available version IDs with upctl kubernetes versions.
+    Kubernetes version ID, e.g. `1.36`. You can list available version IDs with `upctl kubernetes versions`.
 
     Note that when changing the cluster version, `upgrade_strategy` will be taken into account.
     """
@@ -349,8 +349,8 @@ class AtProvider(BaseModel):
     """
     version: str | None = None
     """
-    (String) Kubernetes version ID, e.g. 1.31. You can list available version IDs with upctl kubernetes versions.
-    Kubernetes version ID, e.g. `1.31`. You can list available version IDs with `upctl kubernetes versions`.
+    (String) Kubernetes version ID, e.g. 1.36. You can list available version IDs with upctl kubernetes versions.
+    Kubernetes version ID, e.g. `1.36`. You can list available version IDs with `upctl kubernetes versions`.
 
     Note that when changing the cluster version, `upgrade_strategy` will be taken into account.
     """
