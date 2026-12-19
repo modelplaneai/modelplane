@@ -1,0 +1,59 @@
+{
+  "name": "MovedHTTP",
+  "reason": "Omitted routing on Standard retains the same HTTP port contract as explicit EndpointPicker.",
+  "replica": {
+    "metadata": {
+      "labels": null,
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 1,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Standalone",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "args": [],
+                      "image": "vllm/vllm-openai:latest",
+                      "name": "engine",
+                      "ports": [
+                        {
+                          "name": "http",
+                          "containerPort": 9000
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "modelCacheRef": {
+        "name": "qwen"
+      }
+    }
+  },
+  "want": "when the engine container's 'http' port isn't the serving port, another container in its pod must declare the serving port"
+}

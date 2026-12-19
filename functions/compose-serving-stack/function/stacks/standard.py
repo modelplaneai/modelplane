@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hand-written components only the Standard stack installs.
+"""Components installed on Standard clusters.
 
-LeaderWorkerSet gang-deploys a multi-node engine; the Dynamo stack
-replaces it with Grove and friends (see dynamo.py). The pin moves into
+LeaderWorkerSet deploys multi-node engines on this stack. The pin moves into
 the generated halves on the clouds a generator covers once upstream
 carries an lws component (NVIDIA/aicr#2500 tracks the aicr one).
 """
