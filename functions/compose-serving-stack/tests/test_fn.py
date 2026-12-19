@@ -1499,7 +1499,7 @@ def _collector_config(
                             "metric_relabel_configs": [
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name", "gateway"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0;inference-gateway",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0;inference-gateway",
                                     "target_label": "__tmp_model",
                                     "replacement": "true",
                                 },
@@ -1510,15 +1510,15 @@ def _collector_config(
                                 },
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0",
                                     "target_label": "namespace",
                                     "replacement": "$1",
                                 },
                                 {
                                     "source_labels": ["__name__", "envoy_cluster_name"],
-                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-[^/]+)/([^/]+)/rule/0",
+                                    "regex": "envoy_cluster_upstream_rq_active;httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0",
                                     "target_label": "service",
-                                    "replacement": "$2",
+                                    "replacement": "$2/$3",
                                 },
                                 {
                                     "source_labels": ["__name__"],
@@ -4798,7 +4798,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="671e2f131162ce3a",
+                        config_hash="9216429c841ba009",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5118,7 +5118,7 @@ COMPOSE_CASES = [
                         ready=fnv1.READY_TRUE,
                     ),
                     "collector": _collector(
-                        config_hash="03aeb17222e88fbc",
+                        config_hash="f04c32a6a264f7fc",
                         volumes=[
                             {"name": "config", "configMap": {"name": "modelplane-collector"}},
                             {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -5406,7 +5406,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="9630c4b085dadee6",
+                        config_hash="8a012355ec0e239e",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5670,7 +5670,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="6b3a302b1b21f480",
+                        config_hash="f78363dcfe7a5290",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
@@ -5962,7 +5962,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="671e2f131162ce3a",
+                        config_hash="9216429c841ba009",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,

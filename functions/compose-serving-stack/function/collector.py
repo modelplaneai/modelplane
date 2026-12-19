@@ -72,9 +72,14 @@ _FLEET_GATEWAY = "inference-gateway"
 
 # The cluster Envoy builds for a ModelService: compose-model-route's
 # AIGatewayRoute, named for the service in the team's mirrored namespace, and
-# rule 0, the one rule compose_route gives it. The namespace is the one an
-# engine's series carry. A second rule there would go uncounted here.
-_MODEL_ROUTE = r"httproute/(mp-[^/]+)/([^/]+)/rule/0"
+# rule 0, the one rule compose_route gives it. A second rule there would go
+# uncounted here.
+#
+# The groups are the mirrored namespace, which an engine's series carry, the
+# team's own namespace inside it, and the service. The mirrored name is
+# child_name("mp", <team namespace>), which cuts a team namespace longer than 54
+# characters to fit, so the second group is cut too.
+_MODEL_ROUTE = r"httproute/(mp-([^/]+)-[0-9a-f]{5})/([^/]+)/rule/0"
 
 # What a series is attributed to, and the only resource attributes that survive
 # to the exporter.
@@ -197,6 +202,9 @@ def _annotated_port() -> list[dict[str, Any]]:
 def _in_flight_relabels() -> list[dict[str, Any]]:
     """Keep the fleet gateway's in-flight requests to each model, as namespace and service.
 
+    service is <team namespace>/<service>, the name a caller sends and the one
+    the gateway's latency series carry (see metrics._GATEWAY_LABELS).
+
     Prometheus relabeling rather than a transform statement, because it runs
     as the series are scraped, and the two drops are on labels a mapping can't
     select on. A regex here is anchored at both ends.
@@ -224,7 +232,7 @@ def _in_flight_relabels() -> list[dict[str, Any]]:
             "source_labels": ["__name__", "envoy_cluster_name"],
             "regex": f"{_IN_FLIGHT};{_MODEL_ROUTE}",
             "target_label": "service",
-            "replacement": "$2",
+            "replacement": "$2/$3",
         },
         # An empty label is no label, so these leave the series with only the
         # identity just set.
