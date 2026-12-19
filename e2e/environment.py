@@ -28,6 +28,7 @@ the model manifests. The tests in e2e/clouds/ then audit placement.
 """
 
 import argparse
+import concurrent.futures
 import ipaddress
 import json
 import logging
@@ -37,7 +38,9 @@ import shlex
 import subprocess
 import tempfile
 
-from e2e import clouds
+import yaml
+
+from e2e import clouds, dynamo, wait
 
 log = logging.getLogger(__name__)
 
@@ -75,20 +78,54 @@ class BringUpError(Exception):
     """The environment can't be brought up as asked."""
 
 
-def up(*, apply_manifests: bool, cloud: clouds.Cloud | None = None) -> None:
+def up(*, apply_manifests: bool, cloud: clouds.Cloud | None = None, dynamo_stack: bool = False) -> None:
     """Bring up both clusters and install Modelplane, then apply what the tests exercise.
 
     The model e2e applies the manifests in e2e/manifests. A cloud leg instead
     applies that cloud's fake GPU Nodes and its ServingStack, and parks the
     composition functions the ServingStack pipeline doesn't call.
     """
-    up_workload(cloud=cloud)
-    up_control_plane()
+    if dynamo_stack:
+        with wait.phase("Mocker image"):
+            if expected := os.environ.get("MODELPLANE_MOCKER_IMAGE_ID"):
+                # CI builds this exact Dockerfile with an external BuildKit cache.
+                actual = output("docker", "image", "inspect", "--format={{.Id}}", dynamo.MOCKER_IMAGE)
+                if actual != expected:
+                    msg = f"prepared Mocker image {actual} does not match CI build {expected}"
+                    raise BringUpError(msg)
+                log.info("Using prepared Mocker image %s", actual)
+            else:
+                log.info("Building the CPU Mocker servers matched to the Dynamo snapshot")
+                run("docker", "build", "--file=e2e/dynamo/Dockerfile", f"--tag={dynamo.MOCKER_IMAGE}", "e2e/dynamo")
+    with wait.phase("Workload cluster"):
+        up_workload(cloud=cloud)
+
+    # Image downloads and the native image import can overlap the control-plane install.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        images = pool.submit(prepare_dynamo_images) if dynamo_stack else None
+        with wait.phase("Control plane"):
+            up_control_plane()
+        if images is not None:
+            images.result()
     if cloud is not None:
         park_unused_functions()
     if not apply_manifests:
         what = MANIFESTS if cloud is None else f"the {cloud.cloud} ServingStack"
         log.info("Control plane ready. Skipped applying %s", what)
+        return
+    if dynamo_stack:
+        for filename in ("00-namespaces.yaml", "10-inference-gateway.yaml"):
+            kubectl(CONTROL_PLANE_CONTEXT, "apply", f"--filename={MANIFESTS / filename}")
+        # The driver publishes eight devices; disaggregated engines need two claims.
+        inference_class = yaml.safe_load((MANIFESTS / "20-inference-class.yaml").read_text())
+        inference_class["spec"]["devices"][0]["count"] = 8
+        kubectl(CONTROL_PLANE_CONTEXT, "apply", "--filename=-", stdin=json.dumps(inference_class))
+
+        # Reuse the BYO cluster's published pools and DRA driver with the Dynamo bundle.
+        cluster = yaml.safe_load((MANIFESTS / "30-inference-cluster.yaml").read_text())
+        cluster["spec"]["stack"] = "Dynamo"
+        cluster.setdefault("metadata", {}).setdefault("labels", {})["serving-stack"] = "dynamo"
+        kubectl(CONTROL_PLANE_CONTEXT, "apply", "--filename=-", stdin=json.dumps(cluster))
         return
     if cloud is None:
         log.info("Applying %s", MANIFESTS)
@@ -109,6 +146,56 @@ def up(*, apply_manifests: bool, cloud: clouds.Cloud | None = None) -> None:
     for stale in sorted({node["metadata"]["name"] for node in json.loads(observed)["items"]} - wanted):
         kubectl(WORKLOAD_CONTEXT, "delete", "node", stale)
     kubectl(CONTROL_PLANE_CONTEXT, "apply", "--filename=-", stdin=json.dumps(clouds.serving_stack(cloud)))
+
+
+def prepare_dynamo_images() -> None:
+    """Populate the workload node's image store while Crossplane installs."""
+    with wait.phase("Dynamo image preparation"):
+        nodes = output("kind", "get", "nodes", f"--name={WORKLOAD}").split()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(load_mocker_image)]
+            futures.extend(
+                pool.submit(pull_dynamo_image, node, image) for node in nodes for image in dynamo.runtime_images()
+            )
+            for future in futures:
+                future.result()
+
+
+def pull_dynamo_image(node: str, image: str) -> None:
+    """Warm containerd's cache; a failed prefetch leaves the ordinary kubelet retry path."""
+    with wait.phase(f"Pull {image}"):
+        try:
+            run("docker", "exec", node, "crictl", "pull", image)
+        except subprocess.CalledProcessError:
+            log.warning("Could not prefetch %s; kubelet will pull it when the pod starts", image)
+
+
+def load_mocker_image() -> None:
+    """Import directly without depending on kind's containerd-config version parser."""
+    platform = output("docker", "image", "inspect", "--format={{.Os}}/{{.Architecture}}", dynamo.MOCKER_IMAGE).strip()
+    nodes = output("kind", "get", "nodes", f"--name={WORKLOAD}").split()
+    log.info("Loading %s into %s", dynamo.MOCKER_IMAGE, nodes)
+    with tempfile.TemporaryFile() as archive:
+        subprocess.run(("docker", "save", dynamo.MOCKER_IMAGE), cwd=ROOT, stdout=archive, check=True)
+        for node in nodes:
+            archive.seek(0)
+            subprocess.run(
+                (
+                    "docker",
+                    "exec",
+                    "--interactive",
+                    node,
+                    "ctr",
+                    "--namespace=k8s.io",
+                    "images",
+                    "import",
+                    f"--platform={platform}",
+                    "-",
+                ),
+                cwd=ROOT,
+                stdin=archive,
+                check=True,
+            )
 
 
 def up_workload(*, cloud: clouds.Cloud | None = None) -> None:
@@ -414,7 +501,9 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     up_command = commands.add_parser("up", help="bring up both clusters, install Modelplane and apply the manifests")
     up_command.add_argument("--no-apply", action="store_true", help="skip the manifests, to apply them by hand")
-    up_command.add_argument(
+    stack = up_command.add_mutually_exclusive_group()
+    stack.add_argument("--dynamo", action="store_true", help="run the Dynamo stack with CPU Mocker engines")
+    stack.add_argument(
         "--cloud",
         choices=sorted(clouds.CLOUDS),
         help="install this cloud's serving stack on KWOK-faked GPU pools instead of the model path",
@@ -426,7 +515,11 @@ def main() -> None:
     if args.command == "down":
         down()
         return
-    up(apply_manifests=not args.no_apply, cloud=clouds.CLOUDS[args.cloud] if args.cloud else None)
+    up(
+        apply_manifests=not args.no_apply,
+        cloud=clouds.CLOUDS[args.cloud] if args.cloud else None,
+        dynamo_stack=args.dynamo,
+    )
 
 
 if __name__ == "__main__":
