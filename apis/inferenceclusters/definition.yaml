@@ -513,16 +513,15 @@ spec:
                 - rule: self == oldSelf
                   message: spec.stack is immutable; recreate the cluster to change its serving stack.
                 description: >-
-                  Which serving stack the cluster installs and composes. Standard
-                  (the default) is the Modelplane-composed serving layer: a
-                  Deployment or LeaderWorkerSet, Gateway API, and the endpoint
-                  picker. Dynamo swaps in NVIDIA's components: Grove with the KAI
-                  Scheduler gang-schedules multi-node engines, and ModelExpress
-                  distributes weights. A single-node (Standalone) engine's
-                  workload kind is unaffected - it stays a Deployment - but if it
-                  references a ModelCache on a Dynamo cluster it still gets the
-                  ModelExpress P2P env and IPC_LOCK, so it can seed peers and
-                  load from them like a gang.
+                  Which serving stack orchestrates engine workloads. Standard
+                  (the default) uses Deployments and LeaderWorkerSet with the
+                  llm-d endpoint picker. Dynamo uses DynamoGraphDeployments,
+                  Grove, KAI Scheduler and ModelExpress; Modelplane injects
+                  runtime sidecars and a frontend for native vLLM, SGLang or TensorRT-LLM
+                  engines with a gRPC listener. Explicit router Dynamo requires
+                  this stack; EndpointPicker requires Standard. With no router,
+                  Unified uses the selected stack's default routing. Cache-backed
+                  engines on Dynamo also use ModelExpress for weight distribution.
                 enum:
                 - Standard
                 - Dynamo

@@ -1,0 +1,74 @@
+# Native TensorRT-LLM OpenEngine, with an authored runtime and generated frontend.
+apiVersion: modelplane.ai/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: qwen-trtllm
+  namespace: ml-team
+spec:
+  replicas: 1
+  template:
+    spec:
+      clusterSelector:
+        matchLabels:
+          modelplane.ai/stack: dynamo
+      serving:
+        mode: Unified
+        router: Dynamo
+      engines:
+      - name: main
+        members:
+        - role: Standalone
+          nodeSelector:
+            devices:
+            - name: gpu
+              count: 1
+              selectors:
+              - cel: 'device.driver == "gpu.nvidia.com"'
+          template:
+            spec:
+              initContainers:
+              - name: runtime
+                image: nvcr.io/nvidia/ai-dynamo/dynamo-sidecar-nightly:20261209-8d8c6cf
+                command: [dynamo-trtllm-sidecar]
+                args:
+                - --grpc-endpoint
+                - "127.0.0.1:30001"
+                - --model-path
+                - Qwen/Qwen3-0.6B
+                - --context-length
+                - "4096"
+                restartPolicy: Always
+                ports:
+                - name: system
+                  containerPort: 9090
+              containers:
+              - name: engine
+                image: nvcr.io/nvidia/tensorrt-llm/release:1.4.0rc6.dev202612040007@sha256:fd6ded81b7a06f035b576fc8df58c450b4337190325c38ccf761cacb89fe8131
+                command: [python3, -m, tensorrt_llm.commands.serve]
+                args:
+                - Qwen/Qwen3-0.6B
+                - --grpc
+                - --grpc-protocol
+                - openengine
+                - --host
+                - 127.0.0.1
+                - --port
+                - "30001"
+                - --served_model_name
+                - $(MODELPLANE_SERVED_MODEL_NAME)
+                - --max_seq_len
+                - "4096"
+                env:
+                - name: TLLM_WORKER_USE_SINGLE_PROCESS
+                  value: "1"
+                readinessProbe:
+                  exec:
+                    command:
+                    - python3
+                    - -c
+                    - >-
+                      import grpc; from google.protobuf.wrappers_pb2 import Int32Value;
+                      r=grpc.insecure_channel('127.0.0.1:30001').unary_unary('/openengine.v1.Control/Health')(b'', timeout=3);
+                      raise SystemExit(Int32Value.FromString(r).value != 2)
+                  periodSeconds: 10
+                  timeoutSeconds: 10
