@@ -1,0 +1,189 @@
+{
+  "name": "ComponentNameCollision",
+  "reason": "Invalid Dynamo structure fails before any graph, route or device claim is composed.",
+  "request": {
+    "observed": {
+      "composite": {
+        "resource": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "ModelReplica",
+          "metadata": {
+            "name": "r",
+            "namespace": "ml-team"
+          },
+          "spec": {
+            "clusterName": "cluster-a",
+            "engines": [
+              {
+                "name": "abcdefghijklmnop",
+                "copies": 1,
+                "members": [
+                  {
+                    "role": "Standalone",
+                    "nodePoolName": "frontier",
+                    "deviceRequests": [
+                      {
+                        "name": "gpu",
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1
+                      }
+                    ],
+                    "template": {
+                      "spec": {
+                        "containers": [
+                          {
+                            "name": "engine",
+                            "image": "example/native-engine:1",
+                            "command": [
+                              "native-engine"
+                            ]
+                          }
+                        ],
+                        "initContainers": [
+                          {
+                            "name": "runtime",
+                            "image": "example/native-runtime:1",
+                            "command": [
+                              "native-runtime"
+                            ],
+                            "restartPolicy": "Always"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "worker-ab-3996a",
+                "copies": 1,
+                "members": [
+                  {
+                    "role": "Standalone",
+                    "nodePoolName": "frontier",
+                    "deviceRequests": [
+                      {
+                        "name": "gpu",
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1
+                      }
+                    ],
+                    "template": {
+                      "spec": {
+                        "containers": [
+                          {
+                            "name": "engine",
+                            "image": "example/native-engine:1",
+                            "command": [
+                              "native-engine"
+                            ]
+                          }
+                        ],
+                        "initContainers": [
+                          {
+                            "name": "runtime",
+                            "image": "example/native-runtime:1",
+                            "command": [
+                              "native-runtime"
+                            ],
+                            "restartPolicy": "Always"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            "serving": {
+              "mode": "Unified",
+              "router": "Dynamo"
+            }
+          }
+        }
+      }
+    },
+    "requiredResources": {
+      "cluster": {
+        "items": [
+          {
+            "resource": {
+              "apiVersion": "modelplane.ai/v1alpha1",
+              "kind": "InferenceCluster",
+              "metadata": {
+                "name": "cluster-a"
+              },
+              "spec": {
+                "cluster": {
+                  "source": "Existing",
+                  "existing": {
+                    "secretRef": {
+                      "name": "k"
+                    }
+                  }
+                },
+                "stack": "Dynamo"
+              },
+              "status": {
+                "providerConfigRef": {
+                  "name": "cluster-a-pc"
+                },
+                "gateway": {
+                  "address": "10.0.0.1"
+                },
+                "schedulablePools": [
+                  {
+                    "name": "frontier",
+                    "nodes": 1.0
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "want": {
+    "meta": {
+      "ttl": "60s"
+    },
+    "desired": {
+      "resources": {}
+    },
+    "results": [
+      {
+        "severity": "SEVERITY_FATAL",
+        "message": "Dynamo component name worker-ab-3996a is shared by engines abcdefghijklmnop and worker-ab-3996a"
+      }
+    ],
+    "context": {},
+    "requirements": {
+      "resources": {
+        "cluster": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "InferenceCluster",
+          "matchName": "cluster-a"
+        }
+      }
+    },
+    "conditions": [
+      {
+        "type": "ModelAccepted",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "Deploying"
+      },
+      {
+        "type": "ModelServing",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel"
+      },
+      {
+        "type": "ModelReady",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel",
+        "message": "0 of 2 engine copies ready"
+      }
+    ]
+  }
+}

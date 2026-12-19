@@ -27,6 +27,8 @@ counted in whole nodes.
 
 import dataclasses
 import datetime
+import json
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -7040,3 +7042,17 @@ def test_schedule_error() -> None:
             ],
             [],
         )
+
+
+@pytest.mark.parametrize(
+    "path", sorted((Path(__file__).parent / "testdata" / "stacks").glob("*.json")), ids=lambda p: p.stem
+)
+def test_stack_scheduling(path: Path) -> None:
+    """Placement treats PodTemplates and routing as opaque."""
+    case = json.loads(path.read_text())
+    got = scheduling.schedule(
+        mdv1alpha1.ModelDeployment(**case["deployment"]),
+        [icv1alpha1.InferenceCluster(**c) for c in case["clusters"]],
+        [mrv1alpha1.ModelReplica(**r) for r in case["all_replicas"]],
+    )
+    assert [dataclasses.asdict(candidate) for candidate in got] == case["want"], case["reason"]

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, conint, constr
+from pydantic import AwareDatetime, BaseModel, Field, RootModel, conint, constr
 
 from ....io.k8s.apimachinery.pkg.apis.meta import v1
 
@@ -101,6 +101,14 @@ class EnvItem(BaseModel):
     valueFrom: ValueFrom | None = None
 
 
+class CommandItem(RootModel[constr(max_length=8192)]):
+    root: constr(max_length=8192)
+
+
+class Exec(BaseModel):
+    command: list[CommandItem] = Field(..., max_length=256, min_length=1)
+
+
 class Grpc(BaseModel):
     port: conint(ge=1, le=65535)
     service: str | None = None
@@ -116,6 +124,7 @@ class TcpSocket(BaseModel):
 
 
 class LivenessProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -135,6 +144,7 @@ class Port(BaseModel):
 
 
 class ReadinessProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -151,6 +161,7 @@ class Resources(BaseModel):
 
 
 class StartupProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -182,7 +193,7 @@ class Container(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     livenessProbe: LivenessProbe | None = None
     """
     How Kubernetes checks whether to restart the container.
@@ -193,7 +204,7 @@ class Container(BaseModel):
     ports: list[Port] | None = Field(None, max_length=8)
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    How Kubernetes checks that the container is ready. On Standard clusters without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. Named engine probe ports must be declared on Dynamo. On Standard, a Standalone or Leader probe may also name http without declaring that port.
     """
     resources: Resources | None = None
     """
@@ -217,7 +228,7 @@ class InitContainer(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     livenessProbe: LivenessProbe | None = None
     """
     How Kubernetes checks whether to restart the container.
@@ -228,7 +239,7 @@ class InitContainer(BaseModel):
     ports: list[Port] | None = Field(None, max_length=8)
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    How Kubernetes checks that the container is ready. On Standard clusters without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. Named engine probe ports must be declared on Dynamo. On Standard, a Standalone or Leader probe may also name http without declaring that port.
     """
     resources: Resources | None = None
     """
@@ -324,7 +335,7 @@ class ContainerModel(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     name: constr(min_length=1, max_length=63)
     resources: Resources | None = None
 
@@ -348,9 +359,12 @@ class Serving(BaseModel):
     mode: Literal['Unified', 'PrefillDecode'] | None = 'Unified'
     port: conint(ge=1, le=65535) | None = 8000
     """
-    The port every serving pod receives requests on, where the InferencePool sends them. The engine serves its API there unless a container in front of it, such as a sidecar, declares this port. Defaults to 8000.
+    The native HTTP serving port used on Standard clusters by EndpointPicker and its InferencePool. Defaults to 8000. Dynamo frontend routing uses the operator-managed frontend Service.
     """
-    router: Literal['EndpointPicker'] | None = None
+    router: Literal['EndpointPicker', 'Dynamo'] | None = None
+    """
+    Optional under Unified: the selected cluster stack chooses its router. Dynamo selects the generated frontend on a Dynamo cluster; EndpointPicker selects the Standard picker. Use clusterSelector labels to select suitable clusters. PrefillDecode requires an explicit router.
+    """
 
 
 class SpecModel1(BaseModel):
@@ -372,7 +386,7 @@ class SpecModel1(BaseModel):
     """
     serving: Serving | None = None
     """
-    Serving, inherited verbatim from the parent ModelDeployment. Both modes front the serving pods with an InferencePool and an endpoint picker, which endpointPicker can configure. PrefillDecode also role-labels the engine each marks with its phase.
+    Routing inherited by each replica. The selected cluster stack supplies the default router under Unified. Dynamo routing requires a Dynamo cluster selected through clusterSelector labels. Modelplane does not infer placement from engine commands.
     """
 
 

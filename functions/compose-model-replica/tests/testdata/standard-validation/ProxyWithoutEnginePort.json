@@ -1,0 +1,63 @@
+{
+  "name": "ProxyWithoutEnginePort",
+  "reason": "Omitted routing on Standard retains the same HTTP port contract as explicit EndpointPicker.",
+  "replica": {
+    "metadata": {
+      "labels": null,
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 1,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Standalone",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "args": [],
+                      "image": "vllm/vllm-openai:latest",
+                      "name": "engine",
+                      "ports": []
+                    },
+                    {
+                      "name": "proxy",
+                      "image": "example/proxy:1",
+                      "ports": [
+                        {
+                          "containerPort": 8000
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "modelCacheRef": {
+        "name": "qwen"
+      }
+    }
+  },
+  "want": "when another container declares the serving port, the engine container must declare its 'http' port on a different port"
+}
