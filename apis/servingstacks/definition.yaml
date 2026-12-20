@@ -26,9 +26,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: >-
-          A ServingStack installs the serving substrate on a Kubernetes cluster:
-          LeaderWorkerSet (Standard) or Grove and the KAI Scheduler (Dynamo),
-          plus Gateway API, cert-manager, and Prometheus.
+          A ServingStack installs Gateway API, cert-manager and Prometheus on a
+          Kubernetes cluster. Standard uses LeaderWorkerSet; Dynamo uses its
+          operator, Grove, KAI Scheduler and ModelExpress.
         properties:
           spec:
             description: ServingStackSpec defines the desired state of ServingStack.
@@ -133,12 +133,11 @@ spec:
                 type: string
                 default: Standard
                 description: >-
-                  Which serving stack this installs. Standard (the default) is
-                  the Modelplane-composed serving layer: a Deployment or
-                  LeaderWorkerSet, Gateway API, and the endpoint picker. Dynamo
-                  swaps in NVIDIA's components: Grove with the KAI Scheduler for
-                  multi-node gang scheduling, and a shared ModelExpress server
-                  for weight distribution. Propagated from the InferenceCluster.
+                  Which serving stack this installs. Standard (the default) uses
+                  Deployments and LeaderWorkerSet with the llm-d endpoint picker.
+                  Dynamo uses DynamoGraphDeployments, Grove, KAI Scheduler and a
+                  shared ModelExpress server. Each cluster installs one stack.
+                  Propagated from the InferenceCluster.
                 enum:
                 - Standard
                 - Dynamo

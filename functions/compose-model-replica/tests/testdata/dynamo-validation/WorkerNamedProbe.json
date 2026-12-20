@@ -1,0 +1,106 @@
+{
+  "name": "WorkerNamedProbe",
+  "reason": "Each Dynamo role must declare the named ports used by its engine probes.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 1,
+          "members": [
+            {
+              "role": "Leader",
+              "nodePoolName": "frontier",
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ],
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/native-engine:1",
+                      "command": [
+                        "native-engine"
+                      ]
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "runtime",
+                      "image": "example/native-runtime:1",
+                      "command": [
+                        "native-runtime"
+                      ],
+                      "restartPolicy": "Always"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "role": "Worker",
+              "nodePoolName": "frontier",
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ],
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/native-engine:1",
+                      "command": [
+                        "native-engine"
+                      ],
+                      "readinessProbe": {
+                        "httpGet": {
+                          "path": "/health",
+                          "port": "http"
+                        }
+                      }
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "runtime",
+                      "image": "example/native-runtime:1",
+                      "command": [
+                        "native-runtime"
+                      ],
+                      "restartPolicy": "Always"
+                    }
+                  ]
+                }
+              },
+              "worker": {
+                "nodes": 1
+              }
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo engine readinessProbe names undeclared port http",
+  "admissionWant": "Dynamo engine readinessProbe named ports must be declared"
+}

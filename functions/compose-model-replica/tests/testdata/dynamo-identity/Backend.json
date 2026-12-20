@@ -1,0 +1,75 @@
+{
+  "name": "Backend",
+  "reason": "Changing an opaque engine backend keeps the graph identity and uses an ordinary rollout.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 3,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "lmsysorg/sglang:v0.5.0",
+                      "command": [
+                        "python3",
+                        "-m",
+                        "sglang.launch_server"
+                      ],
+                      "args": [
+                        "--model",
+                        "Qwen/Qwen3-0.6B",
+                        "--grpc-port=30001"
+                      ],
+                      "readinessProbe": {
+                        "grpc": {
+                          "port": 30001
+                        },
+                        "periodSeconds": 5
+                      }
+                    },
+                    {
+                      "name": "logging",
+                      "image": "example/logger:1",
+                      "args": [
+                        "--stdout"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": {
+    "key": "workload-dynamo-d42b956403",
+    "name": "r-d42b956403"
+  }
+}

@@ -121,14 +121,28 @@ spec:
                     #   declares its http port elsewhere, and if the engine's http port is
                     #   elsewhere, a container beside it declares the serving port.
                     # - The engine may name the serving port only http.
-                    - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || m.template.spec.containers.filter(c, has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() + (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) <= 1))"
+                    - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || m.template.spec.containers.filter(c, has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() + (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) <= 1))"
                       message: "at most one container in a serving pod may declare the serving port (serving.port, 8000 by default)"
-                    - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || (!m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) && (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) == 0) || m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000)))))"
+                    - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || (!m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) && (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) == 0) || m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000)))))"
                       message: "when another container declares the serving port, the engine container must declare its 'http' port on a different port"
-                    - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000))) || m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) || (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) > 0))"
+                    - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, has(p.name) && p.name == 'http' && p.containerPort != self.?serving.?port.orValue(8000))) || m.template.spec.containers.exists(c, c.name != 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))) || (has(m.template.spec.initContainers) ? m.template.spec.initContainers.filter(i, has(i.restartPolicy) && i.restartPolicy == 'Always' && has(i.ports) && i.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000))).size() : 0) > 0))"
                       message: "when the engine container's 'http' port isn't the serving port, another container in its pod must declare the serving port"
-                    - rule: "self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000) && has(p.name) && p.name != 'http'))))"
+                    - rule: "(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, (has(m.role) && m.role == 'Worker') || !has(m.template.spec) || !m.template.spec.containers.exists(c, c.name == 'engine' && has(c.ports) && c.ports.exists(p, p.containerPort == self.?serving.?port.orValue(8000) && has(p.name) && p.name != 'http'))))"
                       message: "the engine container may name the serving port only 'http'"
+
+                    # Native engine probes on Dynamo require explicit port declarations.
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, m.template.spec.containers.all(c, c.name != 'engine' || !has(c.readinessProbe) || ((!has(c.readinessProbe.httpGet) || type(c.readinessProbe.httpGet.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.readinessProbe.httpGet.port))) && (!has(c.readinessProbe.tcpSocket) || type(c.readinessProbe.tcpSocket.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.readinessProbe.tcpSocket.port)))))))"
+                      message: "Dynamo engine readinessProbe named ports must be declared"
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, m.template.spec.containers.all(c, c.name != 'engine' || !has(c.livenessProbe) || ((!has(c.livenessProbe.httpGet) || type(c.livenessProbe.httpGet.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.livenessProbe.httpGet.port))) && (!has(c.livenessProbe.tcpSocket) || type(c.livenessProbe.tcpSocket.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.livenessProbe.tcpSocket.port)))))))"
+                      message: "Dynamo engine livenessProbe named ports must be declared"
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, m.template.spec.containers.all(c, c.name != 'engine' || !has(c.startupProbe) || ((!has(c.startupProbe.httpGet) || type(c.startupProbe.httpGet.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.startupProbe.httpGet.port))) && (!has(c.startupProbe.tcpSocket) || type(c.startupProbe.tcpSocket.port) != string || (has(c.ports) && c.ports.exists(p, has(p.name) && p.name == c.startupProbe.tcpSocket.port)))))))"
+                      message: "Dynamo engine startupProbe named ports must be declared"
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.name != 'frontend')"
+                      message: "Dynamo reserves engine name frontend for its router component"
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, m.template.spec.containers.all(c, !(c.name in ['main', 'runtime'])) && (!has(m.template.spec.initContainers) || m.template.spec.initContainers.all(c, c.name != 'main' && (c.name != 'runtime' || (has(c.restartPolicy) && c.restartPolicy == 'Always'))))))"
+                      message: "Dynamo reserves main for the engine; runtime must be a restartable init container"
+                    - rule: "!(has(self.serving) && has(self.serving.router) && self.serving.router == 'Dynamo') || self.engines.all(e, e.members.all(m, !has(m.template.metadata) || !has(m.template.metadata.annotations) || !('dynamo.nvidia.com/gpu-power-limit' in m.template.metadata.annotations)))"
+                      message: "Dynamo gpu-power-limit annotations are incompatible with Modelplane DRA claims"
                     properties:
                       clusterSelector:
                         type: object
@@ -156,20 +170,13 @@ spec:
                       serving:
                         type: object
                         x-kubernetes-validations:
-                        - rule: "!has(self.endpointPicker) || (has(self.router) && self.router == 'EndpointPicker')"
-                          message: "serving.endpointPicker may only be set when serving.router is EndpointPicker"
-                        - rule: "!has(self.router) || has(self.endpointPicker)"
-                          message: "serving.router EndpointPicker requires serving.endpointPicker with its template"
-                        - rule: "self.mode != 'PrefillDecode' || (has(self.router) && self.router == 'EndpointPicker')"
-                          message: "PrefillDecode serving requires serving.router EndpointPicker and serving.endpointPicker"
-                        description: >-
-                          How the deployment is served from the cluster edge to its
-                          engines. Modelplane fronts the serving pods with an
-                          InferencePool and an endpoint picker in both modes. Unified
-                          (the default) serves prefill and decode on each engine.
-                          PrefillDecode serves them from the two engines marking those
-                          phases, with routing that sequences prefill then decode.
-                          Omitted means Unified.
+                        - rule: '!has(self.endpointPicker) || (has(self.router) && self.router == ''EndpointPicker'')'
+                          message: serving.endpointPicker may only be set when serving.router is EndpointPicker
+                        - rule: '!has(self.router) || self.router != ''EndpointPicker'' || has(self.endpointPicker)'
+                          message: serving.router EndpointPicker requires serving.endpointPicker with its template
+                        - rule: self.mode != 'PrefillDecode' || has(self.router)
+                          message: PrefillDecode serving requires an explicit router
+                        description: "Routing inherited by each replica. The selected cluster stack supplies the default router under Unified. Dynamo routing requires a Dynamo cluster selected through clusterSelector labels. Modelplane does not infer placement from engine commands."
                         required: [mode]
                         properties:
                           mode:
@@ -182,28 +189,20 @@ spec:
                               its phase as Prefill or Decode.
                           router:
                             type: string
-                            enum: [EndpointPicker]
-                            description: >-
-                              The router the user writes. Required under PrefillDecode.
-                              Omitted, under Unified, Modelplane routes the deployment with
-                              its default picker configuration. EndpointPicker runs the
-                              endpoint picker set in endpointPicker, and the user writes any
-                              sidecar the picker needs as a container in the member
-                              templates.
+                            enum:
+                            - EndpointPicker
+                            - Dynamo
+                            description: "Optional under Unified: the selected cluster stack chooses its router. Dynamo selects the generated frontend on a Dynamo cluster; EndpointPicker selects the Standard picker. Use clusterSelector labels to select suitable clusters. PrefillDecode requires an explicit router."
                           port:
                             type: integer
                             minimum: 1
                             maximum: 65535
                             default: 8000
-                            description: >-
-                              The port every serving pod receives requests on, where the
-                              InferencePool sends them. The engine serves its API there unless
-                              a container in front of it, such as a sidecar, declares this port.
-                              Defaults to 8000.
+                            description: "The native HTTP serving port used on Standard clusters by EndpointPicker and its InferencePool. Defaults to 8000. Dynamo frontend routing uses the operator-managed frontend Service."
                           endpointPicker:
                             type: object
                             description: >-
-                              The endpoint picker Modelplane runs in front of the serving pods.
+                              The endpoint picker Modelplane runs on Standard clusters in front of the serving pods.
                               Required exactly when router is EndpointPicker. Modelplane composes the
                               picker's InferencePool, Service and RBAC around it.
                             required: [template]
@@ -247,6 +246,7 @@ spec:
                                             image:
                                               type: string
                                               minLength: 1
+                                              maxLength: 2048
                                             command:
                                               type: array
                                               items:
@@ -679,8 +679,8 @@ spec:
                                               Containers for the engine pod. Exactly one is named "engine",
                                               the inference engine. The others run beside it, such as a
                                               routing sidecar. Modelplane adds device claims, MODELPLANE_
-                                              environment, ModelCache mounts, /dev/shm and a default
-                                              readiness probe to the engine container only.
+                                              environment, ModelCache mounts and /dev/shm to the engine
+                                              container. On Standard it also supplies a default readiness probe.
                                             x-kubernetes-validations:
                                             - rule: "self.exists_one(c, c.name == 'engine')"
                                               message: "exactly one container must be named 'engine'"
@@ -699,24 +699,12 @@ spec:
                                                 image:
                                                   type: string
                                                   minLength: 1
+                                                  maxLength: 2048
                                                   description: Container image.
                                                 command:
                                                   type: array
-                                                  description: >-
-                                                    Container entrypoint override, passed
-                                                    through verbatim. For a Leader or
-                                                    Worker, the command owns cross-node
-                                                    coordination: it addresses the leader
-                                                    through $(MODELPLANE_LEADER_ADDRESS),
-                                                    which Modelplane injects into every
-                                                    engine container on either stack. The
-                                                    pod's rank (0 for the Leader,
-                                                    1..worker.nodes for followers) comes
-                                                    from $(MODELPLANE_RANK) on a Standard
-                                                    cluster; on Dynamo the command derives
-                                                    it from Grove's GROVE_PCLQ_POD_INDEX,
-                                                    since Grove exposes no group-wide pod
-                                                    index yet.
+                                                  description: Container entrypoint override, passed through verbatim. Gang commands use $(MODELPLANE_LEADER_ADDRESS)
+                                                    and $(MODELPLANE_RANK) on either stack.
                                                   items:
                                                     type: string
                                                 args:
@@ -848,16 +836,28 @@ spec:
                                                 readinessProbe: &memberProbe
                                                   type: object
                                                   description: >-
-                                                    How Kubernetes checks that the container is ready. Without one,
+                                                    How Kubernetes checks that the container is ready. On Standard clusters without one,
                                                     Modelplane probes the engine container of a Standalone or Leader
                                                     member with GET /health on its http port. A probe set here replaces
                                                     that default whole, and Kubernetes defaults apply to any field it
-                                                    leaves out. An engine probe may refer to a port the engine declares by
-                                                    name, or to http on a Standalone or Leader member.
+                                                    leaves out. Named engine probe ports must be declared on Dynamo.
+                                                    On Standard, a Standalone or Leader probe may also name http
+                                                    without declaring that port.
                                                   x-kubernetes-validations:
-                                                  - rule: "[has(self.httpGet), has(self.tcpSocket), has(self.grpc)].filter(h, h).size() == 1"
-                                                    message: "probe sets exactly one of httpGet, tcpSocket and grpc"
+                                                  - rule: "[has(self.httpGet), has(self.tcpSocket), has(self.grpc), has(self.exec)].filter(h, h).size() == 1"
+                                                    message: "probe sets exactly one of httpGet, tcpSocket, grpc and exec"
                                                   properties:
+                                                    exec:
+                                                      type: object
+                                                      required: [command]
+                                                      properties:
+                                                        command:
+                                                          type: array
+                                                          minItems: 1
+                                                          maxItems: 256
+                                                          items:
+                                                            type: string
+                                                            maxLength: 8192
                                                     httpGet:
                                                       type: object
                                                       required: [port]
@@ -921,14 +921,14 @@ spec:
                                                   - rule: "self.all(p, !has(p.name) || self.exists_one(q, has(q.name) && q.name == p.name))"
                                                     message: "port names must be unique within a container"
                                                   description: >-
-                                                    Ports the container listens on. The engine container's
+                                                    Ports the container listens on. On Standard, the engine's
                                                     port named "http" is where Modelplane probes the engine
                                                     and scrapes its metrics. Without one, the engine serves
                                                     on the serving port (serving.port, 8000 by default), and
                                                     an unnamed port there is its "http" port. A container in
                                                     front of the engine declares the serving port, and the
                                                     engine then declares its "http" port elsewhere. A Worker's
-                                                    ports pass through as written.
+                                                    ports and all Dynamo engine ports pass through as written.
                                                   items:
                                                     type: object
                                                     required: [containerPort]
@@ -939,7 +939,7 @@ spec:
                                                         maxLength: 15
                                                         pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                                                         description: >-
-                                                          Port name. The engine container's port named "http" is
+                                                          Port name. On Standard, the engine's port named "http" is
                                                           where Modelplane probes the engine and scrapes its metrics.
                                                       containerPort:
                                                         type: integer
