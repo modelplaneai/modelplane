@@ -20,7 +20,8 @@ You also need an account with one of these providers:
 
 {{< tabs >}}
 {{< tab "EKS" >}}
-- An AWS account with permissions to create EKS clusters, VPCs, and IAM roles
+- An AWS account with permissions to create EKS clusters, VPCs, IAM roles, EFS
+  file systems, Pod Identity associations, and EC2 launch templates
 - AWS access key ID and secret access key
 {{< /tab >}}
 {{< tab "GKE" >}}
@@ -248,10 +249,10 @@ The `InferenceClass` describes a hardware profile and how to provision it. The
 {{< tab "EKS">}}
 {{< manifests "getting-started/eks/platform.yaml" >}}
 
-Modelplane provisions the cluster. This takes about 15 minutes:
+Modelplane provisions the cluster. This takes about 25 minutes:
 
 ```bash
-kubectl wait --for=condition=Ready ic/eks-us-east --timeout=20m
+kubectl wait --for=condition=Ready ic/eks-us-east --timeout=30m
 ```
 {{< /tab >}}
 

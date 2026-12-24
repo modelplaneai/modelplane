@@ -9,7 +9,7 @@ metadata:
 spec:
   replicas: 1
   # clusterSelector filters which InferenceClusters this deployment can land on.
-  # This pins the replica to the LON1 cluster you added in "Scale the fleet".
+  # This pins the replica to the LON1 cluster you added in "Scale the platform".
   template:
     spec:
       clusterSelector:
@@ -24,7 +24,7 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # A100 (81920Mi) qualifies; L40S (46068Mi) does not.
+              # A100 (81920Mi) qualifies; L40S (46068Mi) does not.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("60Gi")) >= 0
           template:
