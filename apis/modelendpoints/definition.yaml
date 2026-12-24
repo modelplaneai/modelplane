@@ -75,6 +75,14 @@ spec:
                 # after dropping any :port.
                 - rule: "!self.contains('://') || (!self.split('://')[1].startsWith('[') && !self.split('://')[1].split(':')[0].matches('^[0-9]+([.][0-9]+){3}$'))"
                   message: spec.origin host must be a name, not an IP address.
+                # The host becomes the hostname and TLS SNI of the Envoy Gateway
+                # Backend the route composes, and those accept only a lowercase
+                # DNS name of at most 253 characters, with no trailing dot.
+                # Anything else composes a Backend the gateway's cluster
+                # refuses. A missing host, a path and an IPv6 literal are left
+                # to the rules above.
+                - rule: "!self.contains('://') || self.split('://')[1] == '' || self.split('://')[1].contains('/') || self.split('://')[1].startsWith('[') || (self.split('://')[1].split(':')[0].size() <= 253 && self.split('://')[1].split(':')[0].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))"
+                  message: spec.origin host must be a lowercase DNS name of at most 253 characters.
               api:
                 type: object
                 description: >-
