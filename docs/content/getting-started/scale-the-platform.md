@@ -7,7 +7,7 @@ description: Grow from one cluster to a multi-region fleet.
 You have one GPU cluster with a running model. In this guide, you'll grow the
 fleet with more GPU capacity so the ML team has more to schedule against.
 
-Provisioning takes about 10 to 15 minutes.
+Provisioning takes about 10 to 15 minutes, or about 25 on EKS.
 
 ## Register more clusters
 
@@ -107,7 +107,7 @@ kubectl wait --for=condition=Ready ic/coreweave-us-east-04-b --timeout=45m
 Modelplane provisions the new clusters in parallel:
 
 ```bash
-kubectl wait --for=condition=Ready ic --all --timeout=20m
+kubectl wait --for=condition=Ready ic --all --timeout=30m
 ```
 
 ## Your model keeps running

@@ -1,6 +1,6 @@
-# A second ModelDeployment fronted alongside qwen-demo from one endpoint.
-# Nebius runs one region per project, so instead of pinning to another region
-# this deployment selects the larger GPU (H100) you added in "Scale the fleet".
+# A second ModelDeployment fronted alongside qwen-demo from one endpoint. Nebius
+# runs one region per project, so instead of pinning to another region this
+# deployment selects the larger GPU (H100) you added in "Scale the platform".
 # The VRAM selector alone routes it to the H100 cluster - no clusterSelector.
 apiVersion: modelplane.ai/v1alpha1
 kind: ModelDeployment
@@ -20,7 +20,7 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # H100 (81559Mi) qualifies; L40S (46068Mi) does not.
+              # H100 (81559Mi) qualifies; L40S (46068Mi) does not.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("60Gi")) >= 0
           template:

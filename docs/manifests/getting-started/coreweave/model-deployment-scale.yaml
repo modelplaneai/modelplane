@@ -1,5 +1,5 @@
 # A second ModelDeployment, pinned with clusterSelector to the second cluster
-# you added in "Scale the fleet". It carries its own deployment name, so the
+# you added in "Scale the platform". It carries its own deployment name, so the
 # ModelService can front it alongside qwen-demo and serve both from one
 # endpoint.
 apiVersion: modelplane.ai/v1alpha1

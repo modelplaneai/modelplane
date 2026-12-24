@@ -16,9 +16,9 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # The A16 class declares 16Gi, so >= 10Gi matches. The selector
-          # matches against the capacity declared in the InferenceClass, not
-          # the pod's resource requests.
+              # The A16 class declares 16Gi, so >= 10Gi matches. The selector
+              # matches against the capacity declared in the InferenceClass, not
+              # the pod's resource requests.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("10Gi")) >= 0
           template:

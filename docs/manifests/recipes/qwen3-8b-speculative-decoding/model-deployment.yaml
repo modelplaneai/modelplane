@@ -48,9 +48,10 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # An 8B model needs most of an L4. >=20Gi selects the L4 (which reports
-          # ~23Gi) without over-constraining. DRA evaluates this CEL against the
-          # InferenceClass device, then against the GPU's ResourceSlice on bind.
+              # An 8B model needs most of an L4. >=20Gi selects the L4 (which
+              # reports ~23Gi) without over-constraining. DRA evaluates this CEL
+              # against the InferenceClass device, then against the GPU's
+              # ResourceSlice on bind.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("20Gi")) >= 0
           template:
