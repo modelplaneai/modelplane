@@ -123,8 +123,8 @@ class Migration(BaseModel):
     """
     method: str | None = None
     """
-    (String) The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
-    The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
+    (String) The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
+    The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
     """
     passwordSecretRef: PasswordSecretRef | None = None
     """
@@ -229,10 +229,25 @@ class Properties(BaseModel):
     used memory pages to reduce fragmentation and return memory to the operating system. Defragmentation runs on the main thread and consumes CPU, so it may increase latency under load.
     Active memory defragmentation. Enable active memory defragmentation. When enabled, Valkey relocates objects off sparsely-used memory pages to reduce fragmentation and return memory to the operating system. Defragmentation runs on the main thread and consumes CPU, so it may increase latency under load.
     """
+    valkeyHotkeysSamplingPercentage: float | None = None
+    """
+    (Number) Hot key detection sampling percentage. Percentage of key accesses sampled for hot key detection. Lower values reduce overhead at the cost of accuracy. Only takes effect when valkey_hotkeys_top_k is above 0. Defaults to 1. Requires Valkey 9.2 or later.
+    Hot key detection sampling percentage. Percentage of key accesses sampled for hot key detection. Lower values reduce overhead at the cost of accuracy. Only takes effect when `valkey_hotkeys_top_k` is above 0. Defaults to 1. Requires Valkey 9.2 or later.
+    """
+    valkeyHotkeysTopK: float | None = None
+    """
+    K. Number of hottest keys to track and report with the HOTKEYS GET command. 0 disables hot key detection. Requires Valkey 9.2 or later.
+    Hot key detection top-K. Number of hottest keys to track and report with the HOTKEYS GET command. 0 disables hot key detection. Requires Valkey 9.2 or later.
+    """
+    valkeyHotkeysWindowSeconds: float | None = None
+    """
+    (Number) Hot key detection window. Length of the hot key reporting window in seconds. HOTKEYS GET reports the last completed window. Only takes effect when valkey_hotkeys_top_k is above 0. Defaults to 1. Requires Valkey 9.2 or later.
+    Hot key detection window. Length of the hot key reporting window in seconds. HOTKEYS GET reports the last completed window. Only takes effect when `valkey_hotkeys_top_k` is above 0. Defaults to 1. Requires Valkey 9.2 or later.
+    """
     valkeyIoThreads: float | None = None
     """
-    (Number) Valkey IO thread count. Set Valkey IO thread count. Changing this will cause a restart of the Valkey service.
-    Valkey IO thread count. Set Valkey IO thread count. Changing this will cause a restart of the Valkey service.
+    (Number) Valkey IO thread count. Set Valkey IO thread count. On Valkey 9.0 and later, changes are applied without a restart. On Valkey 8.1, changing this replaces the service nodes.
+    Valkey IO thread count. Set Valkey IO thread count. On Valkey 9.0 and later, changes are applied without a restart. On Valkey 8.1, changing this replaces the service nodes.
     """
     valkeyLfuDecayTime: float | None = None
     """
@@ -248,6 +263,11 @@ class Properties(BaseModel):
     """
     policy.
     Valkey maxmemory-policy.
+    """
+    valkeyModulesEnabled: list[str] | None = None
+    """
+    (List of String) Valkey modules. Modules loaded by the service. json is available on all versions, bloom and search require Valkey 9 or later. Removing a module that still holds data is rejected. Changing the list replaces the service nodes.
+    Valkey modules. Modules loaded by the service. `json` is available on all versions, `bloom` and `search` require Valkey 9 or later. Removing a module that still holds data is rejected. Changing the list replaces the service nodes.
     """
     valkeyNotifyKeyspaceEvents: str | None = None
     """
@@ -604,8 +624,8 @@ class MigrationModel(BaseModel):
     """
     method: str | None = None
     """
-    (String) The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
-    The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
+    (String) The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
+    The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
     """
     port: float | None = None
     """

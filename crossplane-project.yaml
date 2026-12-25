@@ -121,43 +121,43 @@ spec:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-gcp-container
-      version: v3.2.0
+      version: v3.2.1
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-gcp-compute
-      version: v3.2.0
+      version: v3.2.1
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-gcp-cloudplatform
-      version: v3.2.0
+      version: v3.2.1
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-aws-eks
-      version: v2.10.0
+      version: v2.11.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-aws-ec2
-      version: v2.10.0
+      version: v2.11.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-aws-iam
-      version: v2.10.0
+      version: v2.11.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-aws-efs
-      version: v2.10.0
+      version: v2.11.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
@@ -175,13 +175,13 @@ spec:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-helm
-      version: v1.5.2
+      version: v1.6.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-kubernetes
-      version: v1.4.6
+      version: v1.5.0
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
@@ -193,13 +193,13 @@ spec:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-azure-containerservice
-      version: v2.8.5
+      version: v3.0.1
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/upbound/provider-azure-network
-      version: v2.8.5
+      version: v3.0.1
   - type: xpkg
     xpkg:
       apiVersion: pkg.crossplane.io/v1
@@ -211,4 +211,4 @@ spec:
       apiVersion: pkg.crossplane.io/v1
       kind: Provider
       package: xpkg.upbound.io/crossplane-contrib/provider-upcloud
-      version: v1.1.0
+      version: v1.2.0

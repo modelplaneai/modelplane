@@ -132,7 +132,7 @@ class ForProvider(BaseModel):
     """
     sku: Sku | None = None
     """
-    A sku block for the ExpressRoute circuit as documented below.
+    A sku block for the ExpressRoute circuit as defined below.
     """
     tags: dict[str, str] | None = None
     """
@@ -179,7 +179,7 @@ class InitProvider(BaseModel):
     """
     sku: Sku | None = None
     """
-    A sku block for the ExpressRoute circuit as documented below.
+    A sku block for the ExpressRoute circuit as defined below.
     """
     tags: dict[str, str] | None = None
     """
@@ -296,7 +296,7 @@ class AtProvider(BaseModel):
     """
     sku: Sku | None = None
     """
-    A sku block for the ExpressRoute circuit as documented below.
+    A sku block for the ExpressRoute circuit as defined below.
     """
     tags: dict[str, str] | None = None
     """
