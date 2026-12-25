@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, constr
 
 from ....k8s.apimachinery.pkg.apis.meta import v1
 
@@ -77,6 +77,23 @@ class SecretRef(BaseModel):
     """
 
 
+class ServiceAccountRef(BaseModel):
+    audience: str | None = 'sts.amazonaws.com'
+    """
+    Audience is the intended audience of the requested ServiceAccount token.
+    It must match the audience configured in the AWS IAM OIDC identity
+    provider's trust policy, and is "sts.amazonaws.com" by convention.
+    """
+    name: constr(min_length=1)
+    """
+    Name of the ServiceAccount.
+    """
+    namespace: constr(min_length=1)
+    """
+    Namespace of the ServiceAccount.
+    """
+
+
 class TokenConfig(BaseModel):
     fs: Fs | None = None
     """
@@ -88,7 +105,13 @@ class TokenConfig(BaseModel):
     A SecretRef is a reference to a secret key that contains the credentials
     that must be used to obtain the web identity token.
     """
-    source: Literal['Secret', 'Filesystem']
+    serviceAccountRef: ServiceAccountRef | None = None
+    """
+    ServiceAccountRef references a Kubernetes ServiceAccount whose token,
+    obtained via the TokenRequest API, is used as the web identity token.
+    Only consulted when source is "ServiceAccount".
+    """
+    source: Literal['Secret', 'Filesystem', 'ServiceAccount']
     """
     Source is the source of the web identity token.
     """

@@ -186,15 +186,15 @@ class ResourceGroupNameSelector(BaseModel):
 class ForProvider(BaseModel):
     acceleratedNetworkingEnabled: bool | None = None
     """
-    Should Accelerated Networking be enabled? Defaults to false.
+    Whether accelerated networking is enabled. Defaults to false.
     """
     auxiliaryMode: str | None = None
     """
-    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, MaxConnections and None.
+    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, and MaxConnections.
     """
     auxiliarySku: str | None = None
     """
-    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A8, A4, A1, A2 and None.
+    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A1, A2, A4, and A8.
     """
     dnsServers: list[str] | None = None
     """
@@ -214,7 +214,7 @@ class ForProvider(BaseModel):
     """
     ipForwardingEnabled: bool | None = None
     """
-    Should IP Forwarding be enabled? Defaults to false.
+    Whether IP Forwarding is enabled. Defaults to false.
     """
     location: str | None = None
     """
@@ -241,15 +241,15 @@ class ForProvider(BaseModel):
 class InitProvider(BaseModel):
     acceleratedNetworkingEnabled: bool | None = None
     """
-    Should Accelerated Networking be enabled? Defaults to false.
+    Whether accelerated networking is enabled. Defaults to false.
     """
     auxiliaryMode: str | None = None
     """
-    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, MaxConnections and None.
+    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, and MaxConnections.
     """
     auxiliarySku: str | None = None
     """
-    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A8, A4, A1, A2 and None.
+    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A1, A2, A4, and A8.
     """
     dnsServers: list[str] | None = None
     """
@@ -269,7 +269,7 @@ class InitProvider(BaseModel):
     """
     ipForwardingEnabled: bool | None = None
     """
-    Should IP Forwarding be enabled? Defaults to false.
+    Whether IP Forwarding is enabled. Defaults to false.
     """
     location: str | None = None
     """
@@ -381,7 +381,7 @@ class IpConfigurationItemModel(BaseModel):
 class AtProvider(BaseModel):
     acceleratedNetworkingEnabled: bool | None = None
     """
-    Should Accelerated Networking be enabled? Defaults to false.
+    Whether accelerated networking is enabled. Defaults to false.
     """
     appliedDnsServers: list[str] | None = None
     """
@@ -389,11 +389,11 @@ class AtProvider(BaseModel):
     """
     auxiliaryMode: str | None = None
     """
-    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, MaxConnections and None.
+    Specifies the auxiliary mode used to enable network high-performance feature on Network Virtual Appliances (NVAs). This feature offers competitive performance in Connections Per Second (CPS) optimization, along with improvements to handling large amounts of simultaneous connections. Possible values are AcceleratedConnections, Floating, and MaxConnections.
     """
     auxiliarySku: str | None = None
     """
-    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A8, A4, A1, A2 and None.
+    Specifies the SKU used for the network high-performance feature on Network Virtual Appliances (NVAs). Possible values are A1, A2, A4, and A8.
     """
     dnsServers: list[str] | None = None
     """
@@ -421,7 +421,7 @@ class AtProvider(BaseModel):
     """
     ipForwardingEnabled: bool | None = None
     """
-    Should IP Forwarding be enabled? Defaults to false.
+    Whether IP Forwarding is enabled. Defaults to false.
     """
     location: str | None = None
     """

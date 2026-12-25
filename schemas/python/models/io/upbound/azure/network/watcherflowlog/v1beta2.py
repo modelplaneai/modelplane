@@ -337,11 +337,11 @@ class ForProvider(BaseModel):
     """
     targetResourceIdRef: TargetResourceIdRef | None = None
     """
-    Reference to a SecurityGroup in network to populate targetResourceId.
+    Reference to a VirtualNetwork in network to populate targetResourceId.
     """
     targetResourceIdSelector: TargetResourceIdSelector | None = None
     """
-    Selector for a SecurityGroup in network to populate targetResourceId.
+    Selector for a VirtualNetwork in network to populate targetResourceId.
     """
     trafficAnalytics: TrafficAnalytics | None = None
     """
@@ -400,11 +400,11 @@ class InitProvider(BaseModel):
     """
     targetResourceIdRef: TargetResourceIdRef | None = None
     """
-    Reference to a SecurityGroup in network to populate targetResourceId.
+    Reference to a VirtualNetwork in network to populate targetResourceId.
     """
     targetResourceIdSelector: TargetResourceIdSelector | None = None
     """
-    Selector for a SecurityGroup in network to populate targetResourceId.
+    Selector for a VirtualNetwork in network to populate targetResourceId.
     """
     trafficAnalytics: TrafficAnalytics | None = None
     """
