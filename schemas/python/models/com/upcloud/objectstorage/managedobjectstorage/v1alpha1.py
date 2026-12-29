@@ -197,6 +197,11 @@ class EndpointItem(BaseModel):
     (String) URL for IAM.
     URL for IAM.
     """
+    mode: str | None = None
+    """
+    website). api endpoints provide S3, IAM and STS access, static-website endpoints serve static websites.
+    Mode of the endpoint (`api` / `static-website`). `api` endpoints provide S3, IAM and STS access, `static-website` endpoints serve static websites.
+    """
     stsUrl: str | None = None
     """
     (String) URL for STS.

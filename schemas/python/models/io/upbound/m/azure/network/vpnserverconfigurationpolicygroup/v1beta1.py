@@ -84,7 +84,7 @@ class ForProvider(BaseModel):
     """
     policy: list[PolicyItem] | None = None
     """
-    One or more policy blocks as documented below.
+    One or more policy blocks as defined below.
     """
     priority: float | None = None
     """
@@ -111,7 +111,7 @@ class InitProvider(BaseModel):
     """
     policy: list[PolicyItem] | None = None
     """
-    One or more policy blocks as documented below.
+    One or more policy blocks as defined below.
     """
     priority: float | None = None
     """
@@ -192,7 +192,7 @@ class AtProvider(BaseModel):
     """
     policy: list[PolicyItem] | None = None
     """
-    One or more policy blocks as documented below.
+    One or more policy blocks as defined below.
     """
     priority: float | None = None
     """

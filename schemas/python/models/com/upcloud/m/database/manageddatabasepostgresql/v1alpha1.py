@@ -132,8 +132,8 @@ class Migration(BaseModel):
     """
     method: str | None = None
     """
-    (String) The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
-    The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
+    (String) The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
+    The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
     """
     passwordSecretRef: PasswordSecretRef | None = None
     """
@@ -1091,8 +1091,8 @@ class MigrationModel(BaseModel):
     """
     method: str | None = None
     """
-    (String) The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
-    The migration method to be used (currently supported only by Redis, Dragonfly, MySQL and PostgreSQL service types).
+    (String) The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
+    The migration method to be used (currently supported only by Redis, MySQL and PostgreSQL service types).
     """
     port: float | None = None
     """

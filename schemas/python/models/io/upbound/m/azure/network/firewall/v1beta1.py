@@ -212,7 +212,7 @@ class ForProvider(BaseModel):
     """
     ipConfiguration: list[IpConfigurationItem] | None = None
     """
-    An ip_configuration block as documented below.
+    An ip_configuration block as defined below.
     """
     location: str | None = None
     """
@@ -220,7 +220,7 @@ class ForProvider(BaseModel):
     """
     managementIpConfiguration: ManagementIpConfiguration | None = None
     """
-    A management_ip_configuration block as documented below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
+    A management_ip_configuration block as defined below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
     """
     privateIpRanges: list[str] | None = None
     """
@@ -256,7 +256,7 @@ class ForProvider(BaseModel):
     """
     virtualHub: VirtualHub | None = None
     """
-    A virtual_hub block as documented below.
+    A virtual_hub block as defined below.
     """
     zones: list[str] | None = None
     """
@@ -279,7 +279,7 @@ class InitProvider(BaseModel):
     """
     ipConfiguration: list[IpConfigurationItem] | None = None
     """
-    An ip_configuration block as documented below.
+    An ip_configuration block as defined below.
     """
     location: str | None = None
     """
@@ -287,7 +287,7 @@ class InitProvider(BaseModel):
     """
     managementIpConfiguration: ManagementIpConfiguration | None = None
     """
-    A management_ip_configuration block as documented below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
+    A management_ip_configuration block as defined below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
     """
     privateIpRanges: list[str] | None = None
     """
@@ -311,7 +311,7 @@ class InitProvider(BaseModel):
     """
     virtualHub: VirtualHub | None = None
     """
-    A virtual_hub block as documented below.
+    A virtual_hub block as defined below.
     """
     zones: list[str] | None = None
     """
@@ -457,7 +457,7 @@ class AtProvider(BaseModel):
     """
     ipConfiguration: list[IpConfigurationItemModel] | None = None
     """
-    An ip_configuration block as documented below.
+    An ip_configuration block as defined below.
     """
     location: str | None = None
     """
@@ -465,7 +465,7 @@ class AtProvider(BaseModel):
     """
     managementIpConfiguration: ManagementIpConfigurationModel | None = None
     """
-    A management_ip_configuration block as documented below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
+    A management_ip_configuration block as defined below, which allows force-tunnelling of traffic to be performed by the firewall. Adding or removing this block or changing the subnet_id in an existing block forces a new resource to be created. Changing this forces a new resource to be created.
     """
     privateIpRanges: list[str] | None = None
     """
@@ -493,7 +493,7 @@ class AtProvider(BaseModel):
     """
     virtualHub: VirtualHubModel | None = None
     """
-    A virtual_hub block as documented below.
+    A virtual_hub block as defined below.
     """
     zones: list[str] | None = None
     """

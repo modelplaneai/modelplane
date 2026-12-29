@@ -194,6 +194,20 @@ class ForProvider(BaseModel):
     """
     InsecureSkipTLSVerify skips tls certificate checks for the chart download
     """
+    labels: dict[str, str] | None = Field(None, max_length=64)
+    """
+    Labels are added to the Helm release, like helm install --labels, for
+    example to select releases with helm list --selector. Changing them
+    upgrades the release, which creates a new revision and runs the chart's
+    upgrade hooks. A label removed here is removed from the release, while
+    labels anything else put on the release are left alone: each label set
+    here comes with a release.helm.crossplane.io/user-<hash> label that
+    marks it as the provider's. Keys and values must be valid Kubernetes
+    labels. Helm's reserved names (name, owner, status, version, createdAt,
+    modifiedAt), keys under release.helm.crossplane.io/, where the provider
+    keeps its own labels, and the value "null", which Helm treats as a
+    deletion, aren't allowed. At most 64 labels can be set.
+    """
     maxHistory: int | None = 20
     """
     MaxHistory limits the maximum number of revisions saved per release. Use 0 for no limit.
@@ -219,6 +233,11 @@ class ForProvider(BaseModel):
     skipCreateNamespace: bool | None = None
     """
     SkipCreateNamespace won't create the namespace for the release. This requires the namespace to already exist.
+    """
+    skipSchemaValidation: bool | None = None
+    """
+    SkipSchemaValidation skips validating the values against the chart's
+    values.schema.json during install and upgrade.
     """
     ssaForceConflicts: bool | None = None
     """

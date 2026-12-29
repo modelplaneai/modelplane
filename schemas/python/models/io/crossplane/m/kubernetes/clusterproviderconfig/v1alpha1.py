@@ -88,6 +88,7 @@ class Identity(BaseModel):
         'UpboundTokens',
         'AWSWebIdentityCredentials',
         'NebiusServiceAccountCredentials',
+        'CoreWeaveAPIToken',
     ]
     """
     Type of identity.

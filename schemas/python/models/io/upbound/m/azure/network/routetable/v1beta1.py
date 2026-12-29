@@ -104,7 +104,7 @@ class ForProvider(BaseModel):
     """
     route: list[RouteItem] | None = None
     """
-    List of route objects representing routes as defined below. Each object accepts the arguments documented below.
+    List of route objects representing routes as defined below. Each object accepts the arguments defined below.
     """
     tags: dict[str, str] | None = None
     """
@@ -123,7 +123,7 @@ class InitProvider(BaseModel):
     """
     route: list[RouteItem] | None = None
     """
-    List of route objects representing routes as defined below. Each object accepts the arguments documented below.
+    List of route objects representing routes as defined below. Each object accepts the arguments defined below.
     """
     tags: dict[str, str] | None = None
     """
@@ -212,7 +212,7 @@ class AtProvider(BaseModel):
     """
     route: list[RouteItem] | None = None
     """
-    List of route objects representing routes as defined below. Each object accepts the arguments documented below.
+    List of route objects representing routes as defined below. Each object accepts the arguments defined below.
     """
     subnets: list[str] | None = None
     """

@@ -17,7 +17,7 @@ class ForProvider(BaseModel):
     """
     managedBy: str | None = None
     """
-    The ID of the resource or application that manages this Resource Group.
+    The ID of the resource or application that manages this Resource Group. Changing this forces a new Resource Group to be created.
     """
     tags: dict[str, str] | None = None
     """
@@ -32,7 +32,7 @@ class InitProvider(BaseModel):
     """
     managedBy: str | None = None
     """
-    The ID of the resource or application that manages this Resource Group.
+    The ID of the resource or application that manages this Resource Group. Changing this forces a new Resource Group to be created.
     """
     tags: dict[str, str] | None = None
     """
@@ -113,7 +113,7 @@ class AtProvider(BaseModel):
     """
     managedBy: str | None = None
     """
-    The ID of the resource or application that manages this Resource Group.
+    The ID of the resource or application that manages this Resource Group. Changing this forces a new Resource Group to be created.
     """
     tags: dict[str, str] | None = None
     """

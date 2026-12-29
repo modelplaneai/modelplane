@@ -71,6 +71,10 @@ class ForProvider(BaseModel):
     """
     Selector for a LoadBalancer in network to populate loadbalancerId.
     """
+    noHealthyBackendsBehavior: str | None = None
+    """
+    Determines how new connections are handled by the load balancer when all backend instances are probed down. Possible values are AllProbedDown and AllProbedUp. Defaults to AllProbedDown.
+    """
     numberOfProbes: float | None = None
     """
     The number of failed probe attempts after which the backend endpoint is removed from rotation. Default to 2. NumberOfProbes multiplied by intervalInSeconds value must be greater or equal to 10.Endpoints are returned to rotation when at least one probe is successful.
@@ -97,6 +101,10 @@ class InitProvider(BaseModel):
     intervalInSeconds: float | None = None
     """
     The interval, in seconds between probes to the backend endpoint for health status. The default value is 15, the minimum value is 5.
+    """
+    noHealthyBackendsBehavior: str | None = None
+    """
+    Determines how new connections are handled by the load balancer when all backend instances are probed down. Possible values are AllProbedDown and AllProbedUp. Defaults to AllProbedDown.
     """
     numberOfProbes: float | None = None
     """
@@ -213,6 +221,10 @@ class AtProvider(BaseModel):
     loadbalancerId: str | None = None
     """
     The ID of the LoadBalancer in which to create the Probe. Changing this forces a new resource to be created.
+    """
+    noHealthyBackendsBehavior: str | None = None
+    """
+    Determines how new connections are handled by the load balancer when all backend instances are probed down. Possible values are AllProbedDown and AllProbedUp. Defaults to AllProbedDown.
     """
     numberOfProbes: float | None = None
     """

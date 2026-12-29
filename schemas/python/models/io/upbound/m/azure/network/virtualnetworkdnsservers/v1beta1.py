@@ -86,18 +86,6 @@ class InitProvider(BaseModel):
     """
     List of IP addresses of DNS servers
     """
-    virtualNetworkId: str | None = None
-    """
-    The ID of the Virtual Network that should be linked to the DNS Zone. Changing this forces a new resource to be created.
-    """
-    virtualNetworkIdRef: VirtualNetworkIdRef | None = None
-    """
-    Reference to a VirtualNetwork in network to populate virtualNetworkId.
-    """
-    virtualNetworkIdSelector: VirtualNetworkIdSelector | None = None
-    """
-    Selector for a VirtualNetwork in network to populate virtualNetworkId.
-    """
 
 
 class ProviderConfigRef(BaseModel):

@@ -53,8 +53,8 @@ class Rule(BaseModel):
     """
     enabled: bool | None = None
     """
-    (Boolean) Whether the ruleset is enabled.
-    Whether the rule is enabled.
+    (Boolean) Whether the ruleset is enabled. Defaults to true.
+    Whether the rule is enabled. Defaults to `true`.
     """
     family: str | None = None
     """
@@ -68,8 +68,8 @@ class Rule(BaseModel):
     """
     protocol: str | None = None
     """
-    (String) IP protocol.
-    IP protocol.
+    (String) IP protocol. Leave out or set all to match all protocols.
+    IP protocol. Leave out or set `all` to match all protocols.
     """
     sourceAddressCidr: str | None = None
     """
@@ -101,8 +101,8 @@ class Rule(BaseModel):
 class ForProvider(BaseModel):
     defaultDnsRulesEnabled: bool | None = None
     """
-    (Boolean) Whether default DNS rules are enabled.
-    Whether default DNS rules are enabled.
+    (Boolean) Whether default DNS rules are enabled. Defaults to false.
+    Whether default DNS rules are enabled. Defaults to `false`.
     """
     description: str | None = None
     """
@@ -111,13 +111,13 @@ class ForProvider(BaseModel):
     """
     enabled: bool | None = None
     """
-    (Boolean) Whether the ruleset is enabled.
-    Whether the ruleset is enabled.
+    (Boolean) Whether the ruleset is enabled. Defaults to true.
+    Whether the ruleset is enabled. Defaults to `true`.
     """
     labels: dict[str, str] | None = None
     """
-    (Map of String) Ruleset labels as key/value pairs.
-    Ruleset labels as key/value pairs.
+    value pairs to classify the firewall ruleset.
+    User defined key-value pairs to classify the firewall ruleset.
     """
     name: str | None = None
     """
@@ -133,8 +133,8 @@ class ForProvider(BaseModel):
 class InitProvider(BaseModel):
     defaultDnsRulesEnabled: bool | None = None
     """
-    (Boolean) Whether default DNS rules are enabled.
-    Whether default DNS rules are enabled.
+    (Boolean) Whether default DNS rules are enabled. Defaults to false.
+    Whether default DNS rules are enabled. Defaults to `false`.
     """
     description: str | None = None
     """
@@ -143,13 +143,13 @@ class InitProvider(BaseModel):
     """
     enabled: bool | None = None
     """
-    (Boolean) Whether the ruleset is enabled.
-    Whether the ruleset is enabled.
+    (Boolean) Whether the ruleset is enabled. Defaults to true.
+    Whether the ruleset is enabled. Defaults to `true`.
     """
     labels: dict[str, str] | None = None
     """
-    (Map of String) Ruleset labels as key/value pairs.
-    Ruleset labels as key/value pairs.
+    value pairs to classify the firewall ruleset.
+    User defined key-value pairs to classify the firewall ruleset.
     """
     name: str | None = None
     """
@@ -302,8 +302,8 @@ class RuleModel(BaseModel):
     """
     enabled: bool | None = None
     """
-    (Boolean) Whether the ruleset is enabled.
-    Whether the rule is enabled.
+    (Boolean) Whether the ruleset is enabled. Defaults to true.
+    Whether the rule is enabled. Defaults to `true`.
     """
     family: str | None = None
     """
@@ -322,8 +322,8 @@ class RuleModel(BaseModel):
     """
     protocol: str | None = None
     """
-    (String) IP protocol.
-    IP protocol.
+    (String) IP protocol. Leave out or set all to match all protocols.
+    IP protocol. Leave out or set `all` to match all protocols.
     """
     sourceAddressCidr: str | None = None
     """
@@ -360,8 +360,8 @@ class AtProvider(BaseModel):
     """
     defaultDnsRulesEnabled: bool | None = None
     """
-    (Boolean) Whether default DNS rules are enabled.
-    Whether default DNS rules are enabled.
+    (Boolean) Whether default DNS rules are enabled. Defaults to false.
+    Whether default DNS rules are enabled. Defaults to `false`.
     """
     description: str | None = None
     """
@@ -370,8 +370,8 @@ class AtProvider(BaseModel):
     """
     enabled: bool | None = None
     """
-    (Boolean) Whether the ruleset is enabled.
-    Whether the ruleset is enabled.
+    (Boolean) Whether the ruleset is enabled. Defaults to true.
+    Whether the ruleset is enabled. Defaults to `true`.
     """
     id: str | None = None
     """
@@ -379,8 +379,8 @@ class AtProvider(BaseModel):
     """
     labels: dict[str, str] | None = None
     """
-    (Map of String) Ruleset labels as key/value pairs.
-    Ruleset labels as key/value pairs.
+    value pairs to classify the firewall ruleset.
+    User defined key-value pairs to classify the firewall ruleset.
     """
     name: str | None = None
     """
