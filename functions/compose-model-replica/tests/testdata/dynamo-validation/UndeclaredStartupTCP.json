@@ -1,0 +1,68 @@
+{
+  "name": "UndeclaredStartupTCP",
+  "reason": "Dynamo does not supply an implicit http port for authored engine probes.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 1,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ],
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/native-engine:1",
+                      "command": [
+                        "native-engine"
+                      ],
+                      "startupProbe": {
+                        "tcpSocket": {
+                          "port": "http"
+                        }
+                      }
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "runtime",
+                      "image": "example/native-runtime:1",
+                      "command": [
+                        "native-runtime"
+                      ],
+                      "restartPolicy": "Always"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": "Dynamo engine startupProbe names undeclared port http",
+  "admissionWant": "Dynamo engine startupProbe named ports must be declared"
+}

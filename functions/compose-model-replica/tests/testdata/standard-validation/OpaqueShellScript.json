@@ -1,0 +1,60 @@
+{
+  "name": "OpaqueShellScript",
+  "reason": "Standard templates remain opaque: a valid shell heredoc need not be parseable as native engine arguments.",
+  "replica": {
+    "metadata": {
+      "labels": null,
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "copies": 1,
+          "members": [
+            {
+              "deviceRequests": [
+                {
+                  "count": 1,
+                  "deviceClassName": "gpu.nvidia.com",
+                  "name": "gpu",
+                  "selectors": [
+                    {
+                      "cel": "device.capacity[\"gpu.nvidia.com\"].memory.compareTo(quantity(\"80Gi\")) >= 0"
+                    }
+                  ]
+                }
+              ],
+              "nodePoolName": "frontier",
+              "role": "Standalone",
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "args": [
+                        "cat <<'EOF'\nunbalanced ' is literal heredoc content\nEOF\npython3 -m http.server 8000"
+                      ],
+                      "image": "vllm/vllm-openai:latest",
+                      "name": "engine",
+                      "ports": [],
+                      "command": [
+                        "bash",
+                        "-ec"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "name": "main"
+        }
+      ],
+      "modelCacheRef": {
+        "name": "qwen"
+      }
+    }
+  },
+  "want": null
+}

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, conint, constr
+from pydantic import AwareDatetime, BaseModel, Field, RootModel, conint, constr
 
 from ....io.k8s.apimachinery.pkg.apis.meta import v1
 
@@ -118,6 +118,14 @@ class EnvItem(BaseModel):
     valueFrom: ValueFrom | None = None
 
 
+class CommandItem(RootModel[constr(max_length=8192)]):
+    root: constr(max_length=8192)
+
+
+class Exec(BaseModel):
+    command: list[CommandItem] = Field(..., max_length=256, min_length=1)
+
+
 class Grpc(BaseModel):
     port: conint(ge=1, le=65535)
     service: str | None = None
@@ -133,6 +141,7 @@ class TcpSocket(BaseModel):
 
 
 class LivenessProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -153,11 +162,12 @@ class Port(BaseModel):
         | None
     ) = None
     """
-    Port name. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics.
+    Port name. On Standard, the engine's port named "http" is where Modelplane probes the engine and scrapes its metrics.
     """
 
 
 class ReadinessProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -174,6 +184,7 @@ class Resources(BaseModel):
 
 
 class StartupProbe(BaseModel):
+    exec: Exec | None = None
     failureThreshold: conint(ge=1) | None = None
     grpc: Grpc | None = None
     httpGet: HttpGet | None = None
@@ -209,13 +220,13 @@ class Container(BaseModel):
     """
     command: list[str] | None = None
     """
-    Container entrypoint override, passed through verbatim. For a Leader or Worker, the command owns cross-node coordination: it addresses the leader through $(MODELPLANE_LEADER_ADDRESS), which Modelplane injects into every engine container on either stack. The pod's rank (0 for the Leader, 1..worker.nodes for followers) comes from $(MODELPLANE_RANK) on a Standard cluster; on Dynamo the command derives it from Grove's GROVE_PCLQ_POD_INDEX, since Grove exposes no group-wide pod index yet.
+    Container entrypoint override, passed through verbatim. Gang commands use $(MODELPLANE_LEADER_ADDRESS) and $(MODELPLANE_RANK) on either stack.
     """
     env: list[EnvItem] | None = None
     """
     Environment variables. Supports valueFrom.secretKeyRef / configMapKeyRef for secrets and config (like HF_TOKEN), and valueFrom.fieldRef for pod fields (e.g. status.podIP for vLLM's VLLM_HOST_IP on multi-NIC nodes).
     """
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     """
     Container image.
     """
@@ -231,11 +242,11 @@ class Container(BaseModel):
     """
     ports: list[Port] | None = Field(None, max_length=8)
     """
-    Ports the container listens on. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports pass through as written.
+    Ports the container listens on. On Standard, the engine's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports and all Dynamo engine ports pass through as written.
     """
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    How Kubernetes checks that the container is ready. On Standard clusters without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. Named engine probe ports must be declared on Dynamo. On Standard, a Standalone or Leader probe may also name http without declaring that port.
     """
     resources: Resources | None = None
     """
@@ -263,13 +274,13 @@ class InitContainer(BaseModel):
     """
     command: list[str] | None = None
     """
-    Container entrypoint override, passed through verbatim. For a Leader or Worker, the command owns cross-node coordination: it addresses the leader through $(MODELPLANE_LEADER_ADDRESS), which Modelplane injects into every engine container on either stack. The pod's rank (0 for the Leader, 1..worker.nodes for followers) comes from $(MODELPLANE_RANK) on a Standard cluster; on Dynamo the command derives it from Grove's GROVE_PCLQ_POD_INDEX, since Grove exposes no group-wide pod index yet.
+    Container entrypoint override, passed through verbatim. Gang commands use $(MODELPLANE_LEADER_ADDRESS) and $(MODELPLANE_RANK) on either stack.
     """
     env: list[EnvItem] | None = None
     """
     Environment variables. Supports valueFrom.secretKeyRef / configMapKeyRef for secrets and config (like HF_TOKEN), and valueFrom.fieldRef for pod fields (e.g. status.podIP for vLLM's VLLM_HOST_IP on multi-NIC nodes).
     """
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     """
     Container image.
     """
@@ -285,11 +296,11 @@ class InitContainer(BaseModel):
     """
     ports: list[Port] | None = Field(None, max_length=8)
     """
-    Ports the container listens on. The engine container's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports pass through as written.
+    Ports the container listens on. On Standard, the engine's port named "http" is where Modelplane probes the engine and scrapes its metrics. Without one, the engine serves on the serving port (serving.port, 8000 by default), and an unnamed port there is its "http" port. A container in front of the engine declares the serving port, and the engine then declares its "http" port elsewhere. A Worker's ports and all Dynamo engine ports pass through as written.
     """
     readinessProbe: ReadinessProbe | None = None
     """
-    How Kubernetes checks that the container is ready. Without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. An engine probe may refer to a port the engine declares by name, or to http on a Standalone or Leader member.
+    How Kubernetes checks that the container is ready. On Standard clusters without one, Modelplane probes the engine container of a Standalone or Leader member with GET /health on its http port. A probe set here replaces that default whole, and Kubernetes defaults apply to any field it leaves out. Named engine probe ports must be declared on Dynamo. On Standard, a Standalone or Leader probe may also name http without declaring that port.
     """
     resources: Resources | None = None
     """
@@ -329,7 +340,7 @@ class Volume(BaseModel):
 class Spec(BaseModel):
     containers: list[Container] = Field(..., max_length=8, min_length=1)
     """
-    Containers for the engine pod. Exactly one is named "engine", the inference engine. The others run beside it, such as a routing sidecar. Modelplane adds device claims, MODELPLANE_ environment, ModelCache mounts, /dev/shm and a default readiness probe to the engine container only.
+    Containers for the engine pod. Exactly one is named "engine", the inference engine. The others run beside it, such as a routing sidecar. Modelplane adds device claims, MODELPLANE_ environment, ModelCache mounts and /dev/shm to the engine container. On Standard it also supplies a default readiness probe.
     """
     imagePullSecrets: list[ImagePullSecret] | None = None
     """
@@ -418,7 +429,7 @@ class ContainerModel(BaseModel):
     args: list[str] | None = None
     command: list[str] | None = None
     env: list[EnvItem] | None = None
-    image: constr(min_length=1)
+    image: constr(min_length=1, max_length=2048)
     name: constr(min_length=1, max_length=63)
     resources: Resources | None = None
 
@@ -449,7 +460,7 @@ class EndpointPicker(BaseModel):
 class Serving(BaseModel):
     endpointPicker: EndpointPicker | None = None
     """
-    The endpoint picker Modelplane runs in front of the serving pods. Required exactly when router is EndpointPicker. Modelplane composes the picker's InferencePool, Service and RBAC around it.
+    The endpoint picker Modelplane runs on Standard clusters in front of the serving pods. Required exactly when router is EndpointPicker. Modelplane composes the picker's InferencePool, Service and RBAC around it.
     """
     mode: Literal['Unified', 'PrefillDecode']
     """
@@ -457,11 +468,11 @@ class Serving(BaseModel):
     """
     port: conint(ge=1, le=65535) | None = 8000
     """
-    The port every serving pod receives requests on, where the InferencePool sends them. The engine serves its API there unless a container in front of it, such as a sidecar, declares this port. Defaults to 8000.
+    The native HTTP serving port used on Standard clusters by EndpointPicker and its InferencePool. Defaults to 8000. Dynamo frontend routing uses the operator-managed frontend Service.
     """
-    router: Literal['EndpointPicker'] | None = None
+    router: Literal['EndpointPicker', 'Dynamo'] | None = None
     """
-    The router the user writes. Required under PrefillDecode. Omitted, under Unified, Modelplane routes the deployment with its default picker configuration. EndpointPicker runs the endpoint picker set in endpointPicker, and the user writes any sidecar the picker needs as a container in the member templates.
+    Optional under Unified: the selected cluster stack chooses its router. Dynamo selects the generated frontend on a Dynamo cluster; EndpointPicker selects the Standard picker. Use clusterSelector labels to select suitable clusters. PrefillDecode requires an explicit router.
     """
 
 
@@ -496,7 +507,7 @@ class SpecModel1(BaseModel):
     """
     serving: Serving | None = None
     """
-    How the deployment is served from the cluster edge to its engines. Modelplane fronts the serving pods with an InferencePool and an endpoint picker in both modes. Unified (the default) serves prefill and decode on each engine. PrefillDecode serves them from the two engines marking those phases, with routing that sequences prefill then decode. Omitted means Unified.
+    Routing inherited by each replica. The selected cluster stack supplies the default router under Unified. Dynamo routing requires a Dynamo cluster selected through clusterSelector labels. Modelplane does not infer placement from engine commands.
     """
     tolerations: list[Toleration] | None = None
     """

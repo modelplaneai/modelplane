@@ -188,14 +188,12 @@ def _config(
                                 # 8000, and another container may name a port
                                 # http.
                                 {
-                                    "source_labels": ["__meta_kubernetes_pod_container_port_name"],
+                                    "source_labels": [
+                                        "__meta_kubernetes_pod_container_name",
+                                        "__meta_kubernetes_pod_container_port_name",
+                                    ],
                                     "action": "keep",
-                                    "regex": "http",
-                                },
-                                {
-                                    "source_labels": ["__meta_kubernetes_pod_container_name"],
-                                    "action": "keep",
-                                    "regex": "engine|epp",
+                                    "regex": "(engine|epp|main);http|main;metrics|(main|runtime);system",
                                 },
                                 {
                                     "source_labels": ["__meta_kubernetes_pod_label_modelplane_ai_deployment"],
@@ -1298,7 +1296,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="bf9f20dbf7395c33",
+                    config_hash="c6c8eb46ae27bbed",
                     volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                     volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                     env_from=None,
@@ -1343,7 +1341,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="0ea380e9f77800b0",
+                    config_hash="c78fa996cb17c21b",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-primary", "secret": {"secretName": "telemetry-credentials"}},
@@ -1410,7 +1408,7 @@ OBJECTS_CASES = [
             (
                 "collector",
                 _deployment(
-                    config_hash="ef7d68c65dc5ffd0",
+                    config_hash="02d3ac84e7be21ec",
                     volumes=[
                         {"name": "config", "configMap": {"name": "modelplane-collector"}},
                         {"name": "credentials-vendor", "secret": {"secretName": "vendor-token"}},
@@ -1585,3 +1583,75 @@ def test_sglang_mappings() -> None:
     assert sglang.get("sglang:time_to_first_token_seconds") == "modelplane_sglang_ttft_seconds", (
         "SGLang's time to first token keeps a name no other source shares"
     )
+
+
+@dataclasses.dataclass
+class ScrapePortCase:
+    """The engine job selects native engine and Dynamo runtime metrics endpoints."""
+
+    name: str
+    reason: str
+    container: str
+    port: str
+    want: bool
+
+
+SCRAPE_PORT_CASES = [
+    ScrapePortCase(
+        name="NativeHTTP",
+        reason="Standard engines still expose metrics on their http port.",
+        container="engine",
+        port="http",
+        want=True,
+    ),
+    ScrapePortCase(
+        name="DynamoEngineHTTP",
+        reason="Dynamo renames the native engine to main, whose http endpoint remains discoverable.",
+        container="main",
+        port="http",
+        want=True,
+    ),
+    ScrapePortCase(
+        name="DynamoEngineMetrics",
+        reason="A gRPC engine can expose its Prometheus server on a distinct metrics port.",
+        container="main",
+        port="metrics",
+        want=True,
+    ),
+    ScrapePortCase(
+        name="DynamoRuntime",
+        reason="The native runtime init sidecar publishes its telemetry on system.",
+        container="runtime",
+        port="system",
+        want=True,
+    ),
+    ScrapePortCase(
+        name="EngineRPC",
+        reason="The inference RPC endpoint is not a Prometheus endpoint.",
+        container="main",
+        port="grpc",
+        want=False,
+    ),
+    ScrapePortCase(
+        name="ApplicationSidecar",
+        reason="An application sidecar's http endpoint is not an engine metrics target.",
+        container="proxy",
+        port="http",
+        want=False,
+    ),
+]
+
+
+@pytest.mark.parametrize("case", SCRAPE_PORT_CASES, ids=lambda case: case.name)
+def test_scrape_port(case: ScrapePortCase) -> None:
+    """Select the authored native Prometheus endpoint alongside runtime telemetry."""
+    rendered = yaml.safe_load(collector.config("prod-us-east", [], [], {}))
+    job = next(
+        j
+        for j in rendered["receivers"]["prometheus"]["config"]["scrape_configs"]
+        if j["job_name"] == "modelplane-engines"
+    )
+    rule = next(
+        r for r in job["relabel_configs"] if "__meta_kubernetes_pod_container_name" in r.get("source_labels", [])
+    )
+    assert (re.fullmatch(rule["regex"], f"{case.container};{case.port}") is not None) == case.want, case.reason

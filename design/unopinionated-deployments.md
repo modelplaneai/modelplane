@@ -135,6 +135,11 @@ KV transfer, and disaggregation mode all live in the engine's flags, written by
 the user. A new engine, or a new form of parallelism released tomorrow, should
 just work.
 
+The [Dynamo stack](./serving-stacks.md) follows the same contract: its native
+runtime sidecars live explicitly in member PodTemplates. Modelplane does not
+parse engine images, commands or flags. Cluster labels and selectors express
+stack-specific placement requirements.
+
 **The workload and serving mechanisms are an implementation detail.** What
 Modelplane composes from a ModelDeployment (Deployment, LeaderWorkerSet,
 Service, InferencePool, the orchestrator that gangs multi-node pods) isn't named

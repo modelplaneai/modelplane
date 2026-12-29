@@ -57,17 +57,17 @@ def workload_client(workload: kube.Cluster) -> collections.abc.Iterator[gateway.
     yield from curl_pod(workload)
 
 
-def curl_pod(cluster: kube.Cluster) -> collections.abc.Iterator[gateway.Client]:
+def curl_pod(cluster: kube.Cluster, *, namespace: str = CLIENT_NAMESPACE) -> collections.abc.Iterator[gateway.Client]:
     """Start a curl pod on a cluster, and delete it afterwards."""
     # A run that was interrupted can leave the namespace behind.
-    delete_namespace(cluster)
+    delete_namespace(cluster, namespace=namespace)
     try:
         cluster.core.create_namespace(
-            client.V1Namespace(metadata=client.V1ObjectMeta(name=CLIENT_NAMESPACE)),
+            client.V1Namespace(metadata=client.V1ObjectMeta(name=namespace)),
             _request_timeout=kube.TIMEOUT_SECONDS,
         )
         cluster.core.create_namespaced_pod(
-            CLIENT_NAMESPACE,
+            namespace,
             client.V1Pod(
                 metadata=client.V1ObjectMeta(name=CLIENT_POD),
                 spec=client.V1PodSpec(
@@ -89,17 +89,17 @@ def curl_pod(cluster: kube.Cluster) -> collections.abc.Iterator[gateway.Client]:
         )
 
         def ready() -> None:
-            pod = cluster.core.read_namespaced_pod(CLIENT_POD, CLIENT_NAMESPACE, _request_timeout=kube.TIMEOUT_SECONDS)
+            pod = cluster.core.read_namespaced_pod(CLIENT_POD, namespace, _request_timeout=kube.TIMEOUT_SECONDS)
             conditions = pod.status.conditions or []
             assert any(c.type == "Ready" and c.status == "True" for c in conditions), f"pod is {pod.status.phase}"
 
-        wait.until(ready, timeout=2 * 60, what=f"pod {CLIENT_NAMESPACE}/{CLIENT_POD} to be Ready", retry=kube.RETRY)
-        yield gateway.Client(cluster, CLIENT_NAMESPACE, CLIENT_POD)
+        wait.until(ready, timeout=2 * 60, what=f"pod {namespace}/{CLIENT_POD} to be Ready", retry=kube.RETRY)
+        yield gateway.Client(cluster, namespace, CLIENT_POD)
     finally:
-        delete_namespace(cluster)
+        delete_namespace(cluster, namespace=namespace)
 
 
-def delete_namespace(cluster: kube.Cluster) -> None:
+def delete_namespace(cluster: kube.Cluster, *, namespace: str = CLIENT_NAMESPACE) -> None:
     """Delete the curl pod's namespace if it exists, and wait for it to go.
 
     Waiting means a run that follows doesn't create the pod in a namespace
@@ -108,20 +108,20 @@ def delete_namespace(cluster: kube.Cluster) -> None:
 
     def gone() -> None:
         try:
-            ns = cluster.core.read_namespace(CLIENT_NAMESPACE, _request_timeout=kube.TIMEOUT_SECONDS)
+            ns = cluster.core.read_namespace(namespace, _request_timeout=kube.TIMEOUT_SECONDS)
         except client.ApiException as e:
             if e.status == 404:
                 return
             raise
-        msg = f"namespace {CLIENT_NAMESPACE} is {ns.status.phase}"
+        msg = f"namespace {namespace} is {ns.status.phase}"
         raise AssertionError(msg)
 
     try:
-        cluster.core.delete_namespace(CLIENT_NAMESPACE, _request_timeout=kube.TIMEOUT_SECONDS)
+        cluster.core.delete_namespace(namespace, _request_timeout=kube.TIMEOUT_SECONDS)
     except client.ApiException as e:
         if e.status != 404:
             raise
-    wait.until(gone, timeout=2 * 60, what=f"namespace {CLIENT_NAMESPACE} to be deleted", retry=kube.RETRY)
+    wait.until(gone, timeout=2 * 60, what=f"namespace {namespace} to be deleted", retry=kube.RETRY)
 
 
 @pytest.fixture(scope="session")

@@ -13,7 +13,7 @@ An SGLang prefill/decode deployment gets a router it can't use, and reports
 Ready while it rejects requests ([#502](https://github.com/modelplaneai/modelplane/issues/502)). Each new KV transfer format needs a
 Modelplane release.
 
-I propose the user writes the router for prefill/decode serving:
+On Standard, I propose the user writes the router for prefill/decode serving:
 
 - `serving.router: EndpointPicker` hands the routing to the user. They write
   the endpoint picker's container and configuration in `serving.endpointPicker`,
@@ -139,9 +139,11 @@ This design doesn't cover:
 
 ## Proposal
 
-The API changes in three places:
+The following authored-routing proposal applies to Standard clusters. The
+[Dynamo extension](#dynamo) below describes the generated frontend and authored runtime
+sidecars. On Standard, the API changes in three places:
 
-1. `serving.router` names the router the user writes. Its one value is
+1. `serving.router` names the router the user writes. On Standard its value is
    `EndpointPicker`. It's required under `PrefillDecode` and optional under
    `Unified`.
 2. `serving.endpointPicker` sets the picker's pod template and its
@@ -220,7 +222,7 @@ readiness probe.
 
 ### Unified serving
 
-A `Unified` deployment that doesn't set `router` gets llm-d's picker with
+On Standard, a `Unified` deployment that doesn't set `router` gets llm-d's picker with
 Modelplane's default configuration. The configuration reads the block size from
 `--block-size` or `--page-size`, and uses at least 64, the smallest llm-d's
 picker uses. A `Unified` deployment can set `router: EndpointPicker` with its
@@ -228,12 +230,15 @@ own picker to tune it.
 
 ### Placement
 
-`router: EndpointPicker` runs only on a cluster that composes an InferencePool
-for a picker the user names. Every cluster does, on either serving stack, so
-placement doesn't need to check. Stack-aware placement ([#418](https://github.com/modelplaneai/modelplane/issues/418)) adds an
-`InferenceCluster.status.routers` list of the routers a cluster can compose,
-places a deployment that sets `router` only on clusters that list it, and
-reports `ReplicasScheduled=False` when none qualify.
+`router: EndpointPicker` requires Standard, and `router: Dynamo` requires
+Dynamo. Users select appropriate clusters through labels and
+`ModelDeployment.spec.template.spec.clusterSelector`. Scheduling does not infer placement
+requirements from router values or PodTemplates. A router incompatible with
+the resolved cluster fails replica composition.
+
+Unified with no router uses the selected stack's default. Authored runtime and
+native engine configuration still determine whether the template can serve on
+that stack. A stack-specific template is not promised to be portable.
 
 ### The endpoint picker
 
@@ -501,13 +506,15 @@ These router settings must match the engines:
 
 ### Dynamo
 
-A cluster that composes a DynamoGraphDeployment would route `Unified`
-deployments with Dynamo by default. Dynamo 1.5's own picker reads `DYN_*`
-environment variables, which a picker template can set. Its prefill/decode runs
-a Dynamo frontend in the worker pods rather than the llm-d sidecar, so
-prefill/decode on Dynamo needs its own `router` value. A `Unified` deployment keeps the
-unchanged API that [serving stacks](./serving-stacks.md) promises Dynamo
-users. A `PrefillDecode` deployment names its router on any stack.
+`serving.router: Dynamo` uses the generated Dynamo frontend. Users author native
+runtime init containers alongside engines in their PodTemplates. No EPP
+configuration or `serving.dynamo` block is accepted. Modelplane does not inspect
+engine images, commands, flags or protocols.
+
+PrefillDecode requires an explicit router. Unified may omit it and use the
+selected stack's default. Labels and selectors steer stack-specific templates
+to the appropriate cluster. Existing llm-d disaggregation configuration is not
+promised to work unchanged on Dynamo.
 
 ### More container fields
 

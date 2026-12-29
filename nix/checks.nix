@@ -172,6 +172,7 @@ in
         kubernetes = [ ];
         crossplane-models = [ ];
         pydantic = [ ];
+        pyyaml = [ ];
       };
     in
     pkgs.runCommand "modelplane-ty"

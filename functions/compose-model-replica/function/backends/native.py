@@ -51,7 +51,6 @@ class NativeBackend:
         engine: v1alpha1.Engine,
         provider_config: str,
         serving_label: str,
-        stack: str,
     ) -> dict[str, k8sobjv1alpha1.Object]:
         member = base.engine_member(engine, base.ROLE_STANDALONE)
         # select_backend dispatches the native backend only for an engine with a
@@ -88,17 +87,12 @@ class NativeBackend:
             container["resources"] = resources
         if engine_container.command:
             container["command"] = list(engine_container.command)
-        # Modelplane's entries lead so the user's can reference them. A scaled
-        # Standalone deployment is as valid a ModelExpress peer set as a gang,
-        # so it gets that env too.
-        env = [*base.cache_env(replica), *base.modelexpress_env(replica, stack)]
+        # Modelplane's entries lead so the user's can reference them.
+        env = base.cache_env(replica)
         if engine_container.env:
             env.extend(e.model_dump(exclude_none=True) for e in engine_container.env)
         if env:
             container["env"] = env
-        security_context = base.modelexpress_security_context(replica, stack)
-        if security_context:
-            container["securityContext"] = security_context
 
         pod_spec = base.pod_spec(member, container, cache_volumes)
         # Pin to the member's scheduled pool and claim GPUs via DRA.

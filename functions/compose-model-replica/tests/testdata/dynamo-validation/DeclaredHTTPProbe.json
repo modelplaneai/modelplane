@@ -1,0 +1,74 @@
+{
+  "name": "DeclaredHTTPProbe",
+  "reason": "Declared named ports and numeric probe targets pass through without inferred engine settings.",
+  "replica": {
+    "apiVersion": "modelplane.ai/v1alpha1",
+    "kind": "ModelReplica",
+    "metadata": {
+      "name": "r",
+      "namespace": "ml-team"
+    },
+    "spec": {
+      "clusterName": "cluster-a",
+      "engines": [
+        {
+          "name": "main",
+          "copies": 1,
+          "members": [
+            {
+              "role": "Standalone",
+              "nodePoolName": "frontier",
+              "deviceRequests": [
+                {
+                  "name": "gpu",
+                  "deviceClassName": "gpu.nvidia.com",
+                  "count": 1
+                }
+              ],
+              "template": {
+                "spec": {
+                  "containers": [
+                    {
+                      "name": "engine",
+                      "image": "example/native-engine:1",
+                      "command": [
+                        "native-engine"
+                      ],
+                      "ports": [
+                        {
+                          "name": "health",
+                          "containerPort": 8001
+                        }
+                      ],
+                      "readinessProbe": {
+                        "httpGet": {
+                          "port": "health",
+                          "path": "/health"
+                        }
+                      }
+                    }
+                  ],
+                  "initContainers": [
+                    {
+                      "name": "runtime",
+                      "image": "example/native-runtime:1",
+                      "command": [
+                        "native-runtime"
+                      ],
+                      "restartPolicy": "Always"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "serving": {
+        "mode": "Unified",
+        "router": "Dynamo"
+      }
+    }
+  },
+  "want": null
+}

@@ -15,10 +15,22 @@
 """Wait for an eventually consistent system to converge."""
 
 import collections.abc
+import contextlib
 import logging
 import time
 
 log = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def phase(name: str) -> collections.abc.Generator[None]:
+    """Log a setup phase's wall time, including failed and overlapping phases."""
+    log.info("Starting E2E phase: %s", name)
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        log.info("E2E phase %s took %.1fs", name, time.monotonic() - start)
 
 
 def until[T](

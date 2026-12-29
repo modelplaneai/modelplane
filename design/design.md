@@ -996,3 +996,10 @@ Instead, I'd prefer Modelplane to be opinionated about which orchestrator to
 use, dispatching based on topology and engine requirements. Users describe what
 they want; Modelplane picks the lightest composition path that satisfies it.
 
+The [serving-stack integration](./serving-stacks.md) selects workload orchestration
+per cluster. Standard preserves its Deployment/LeaderWorkerSet and llm-d routing.
+Dynamo uses DGDs with authored native runtime sidecars and a generated frontend.
+Engine images, commands, flags and protocols remain opaque to Modelplane. Explicit `router: Dynamo` requires
+Dynamo; `EndpointPicker` requires Standard. Unified with no router uses the
+selected stack's default. Cluster labels and selectors control placement.
+

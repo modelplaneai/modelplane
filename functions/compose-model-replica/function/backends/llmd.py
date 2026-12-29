@@ -56,10 +56,6 @@ class LLMDBackend:
         engine: v1alpha1.Engine,
         provider_config: str,
         serving_label: str,
-        # Named to match the Backend protocol so a keyword call works on every
-        # backend. Unused here: this backend is Standard-only, so there's no
-        # stack to switch on.
-        stack: str,  # noqa: ARG002
     ) -> dict[str, k8sobjv1alpha1.Object]:
         leader = base.engine_member(engine, base.ROLE_LEADER)
         worker = base.engine_member(engine, base.ROLE_WORKER)
@@ -99,7 +95,11 @@ class LLMDBackend:
             # LWS prepends its own LWS_* vars ahead of all of these in the
             # running pod. cache_env points HuggingFace at the mount so every
             # member's --model=<repo> resolves against the pre-staged snapshot.
-            env = [base.leader_address_env(), base.rank_env(), *base.cache_env(replica)]
+            env = [
+                base.leader_address_env(),
+                base.rank_env(),
+                *base.cache_env(replica),
+            ]
             if engine_container.env:
                 env.extend(e.model_dump(exclude_none=True) for e in engine_container.env)
             c["env"] = env

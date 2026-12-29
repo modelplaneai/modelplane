@@ -138,12 +138,13 @@ gateway. Scale the deployment up or down and the same loop re-converges.
 
 ## Serving topologies
 
-A single-node deployment composes to a Kubernetes Deployment fronted by a
-service. When a model is too large for one node, an engine becomes a gang: a
+With Standard routing, a single-node engine composes to a Kubernetes Deployment.
+When a model is too large for one node, an engine becomes a gang: a
 `Leader` member and one or more `Worker` members serving the model together
-across nodes. How Modelplane composes and schedules the gang depends on the
-cluster's [serving stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}}),
-Standard or Dynamo. Gang deployments should stage their weights through a
+across nodes. The Standard stack uses a LeaderWorkerSet. The Dynamo
+[cluster stack]({{< ref "/platform/inference-cluster.md#serving-stack" >}})
+composes single-node and multi-node engines into a DGD and needs
+a cluster with the Dynamo operator. Gang deployments should stage their weights through a
 `ModelCache` so that the pods share one copy instead of each pulling the same
 model.
 

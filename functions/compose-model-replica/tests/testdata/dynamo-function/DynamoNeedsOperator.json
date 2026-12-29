@@ -1,0 +1,150 @@
+{
+  "name": "DynamoNeedsOperator",
+  "reason": "A hand-authored Dynamo replica on a Standard cluster fails before composing workloads because its operator is absent.",
+  "request": {
+    "observed": {
+      "composite": {
+        "resource": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "ModelReplica",
+          "metadata": {
+            "name": "r",
+            "namespace": "ml-team"
+          },
+          "spec": {
+            "clusterName": "cluster-a",
+            "engines": [
+              {
+                "name": "main",
+                "copies": 3,
+                "members": [
+                  {
+                    "role": "Standalone",
+                    "nodePoolName": "frontier",
+                    "template": {
+                      "spec": {
+                        "containers": [
+                          {
+                            "name": "engine",
+                            "image": "vllm/vllm-openai:v0.32.0",
+                            "command": [
+                              "vllm",
+                              "serve"
+                            ],
+                            "args": [
+                              "--model",
+                              "Qwen/Qwen3-0.6B",
+                              "--grpc-port=30001"
+                            ],
+                            "readinessProbe": {
+                              "grpc": {
+                                "port": 30001
+                              },
+                              "periodSeconds": 5
+                            }
+                          },
+                          {
+                            "name": "logging",
+                            "image": "example/logger:1",
+                            "args": [
+                              "--stdout"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "deviceRequests": [
+                      {
+                        "name": "gpu",
+                        "deviceClassName": "gpu.nvidia.com",
+                        "count": 1
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "serving": {
+              "mode": "Unified",
+              "router": "Dynamo"
+            }
+          }
+        }
+      },
+      "resources": {}
+    },
+    "requiredResources": {
+      "cluster": {
+        "items": [
+          {
+            "resource": {
+              "apiVersion": "modelplane.ai/v1alpha1",
+              "kind": "InferenceCluster",
+              "metadata": {
+                "name": "cluster-a"
+              },
+              "spec": {
+                "stack": "Standard",
+                "cluster": {
+                  "source": "Existing",
+                  "existing": {
+                    "secretRef": {
+                      "name": "k"
+                    }
+                  }
+                }
+              },
+              "status": {
+                "providerConfigRef": {
+                  "name": "cluster-a-pc"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "want": {
+    "meta": {
+      "ttl": "60s"
+    },
+    "desired": {
+      "resources": {}
+    },
+    "context": {},
+    "requirements": {
+      "resources": {
+        "cluster": {
+          "apiVersion": "modelplane.ai/v1alpha1",
+          "kind": "InferenceCluster",
+          "matchName": "cluster-a"
+        }
+      }
+    },
+    "conditions": [
+      {
+        "type": "ModelAccepted",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "Deploying"
+      },
+      {
+        "type": "ModelServing",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel"
+      },
+      {
+        "type": "ModelReady",
+        "status": "STATUS_CONDITION_FALSE",
+        "reason": "WaitingForModel",
+        "message": "0 of 3 engine copies ready"
+      }
+    ],
+    "results": [
+      {
+        "severity": "SEVERITY_FATAL",
+        "message": "serving.router: Dynamo requires a Dynamo cluster"
+      }
+    ]
+  }
+}
