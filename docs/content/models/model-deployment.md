@@ -339,7 +339,10 @@ waiting on:
 - `ModelReady`: every copy is ready and runs the current spec. Its message
   counts the ready copies. Its reason is `Degraded` while the replica serves
   below full capacity, and `RollingOut` while an update replaces copies that
-  still serve. The replica's `Ready` mirrors it.
+  still serve. It's `UpdateFailed` when the cluster rejects a change to one of
+  the replica's resources. The message then includes the resource and the error,
+  and the replica keeps serving without the change. The replica's `Ready`
+  mirrors it.
 
 To see which replica a deployment is waiting on:
 

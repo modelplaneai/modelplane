@@ -54,6 +54,12 @@ CONDITION_REASON_WAITING_FOR_ROUTING = "WaitingForRouting"
 CONDITION_REASON_ROLLING_OUT = "RollingOut"
 CONDITION_REASON_ALL_COPIES_READY = "AllCopiesReady"
 CONDITION_REASON_MODEL_STARTING = "ModelStarting"
+CONDITION_REASON_UPDATE_FAILED = "UpdateFailed"
+
+# How an Object's Synced condition begins its message when its last update failed.
+# The reason is ReconcileError whatever failed, and an Object that only couldn't
+# be observed, as while the cluster is unreachable, may have nothing to update.
+_UPDATE_FAILED = "update failed: "
 
 # Backend registry: an engine's member roles select which one composes its
 # workload.
@@ -229,7 +235,8 @@ class Composer:
         workload exists on the cluster. ModelServing is True once at least one
         copy of every engine is ready and the routing in front of them is in
         place, so the replica can take traffic. ModelReady is True once every
-        copy is ready, so the replica is at full capacity; the replica's Ready
+        copy is ready and no composed Object's last update failed, so the
+        replica is at full capacity on its current spec; the replica's Ready
         mirrors it. Where the cluster agent observes the replica, it also
         relays whether the replica's pods have scheduled, and the pools their
         devices are on.
@@ -266,7 +273,10 @@ class Composer:
         accepted = all(self._workload_accepted(k) for k in base.workload_keys(self.xr, stack))
         copy_each = all(ready_copies[name] > 0 for name in copies)
         serving = accepted and others_ready and copy_each
-        full = serving and all(ready(k) for k in keys)
+        # An Object whose update the API server rejects keeps its Ready
+        # condition, which describes the old spec it still runs.
+        failures = self._update_failures(keys)
+        full = serving and not failures and all(ready(k) for k in keys)
 
         if serving and sum(ready_copies.values()) < sum(copies.values()):
             waiting = CONDITION_REASON_DEGRADED
@@ -280,6 +290,14 @@ class Composer:
             waiting = CONDITION_REASON_MODEL_STARTING
         else:
             waiting = CONDITION_REASON_WAITING_FOR_MODEL
+
+        ready_reason = CONDITION_REASON_ALL_COPIES_READY if full else waiting
+        ready_message = f"{sum(ready_copies.values())} of {sum(copies.values())} engine copies ready"
+        if failures:
+            ready_reason = CONDITION_REASON_UPDATE_FAILED
+            ready_message += f"; {next(iter(failures.values()))}"
+            if len(failures) > 1:
+                ready_message += f" (and {len(failures) - 1} more)"
         response.set_conditions(
             self.rsp,
             resource.Condition(
@@ -295,8 +313,8 @@ class Composer:
             resource.Condition(
                 typ=CONDITION_TYPE_MODEL_READY,
                 status="True" if full else "False",
-                reason=CONDITION_REASON_ALL_COPIES_READY if full else waiting,
-                message=f"{sum(ready_copies.values())} of {sum(copies.values())} engine copies ready",
+                reason=ready_reason,
+                message=ready_message,
             ),
         )
 
@@ -333,8 +351,21 @@ class Composer:
         # picker, whatever the pool's failureMode says, so the replica can't
         # serve until its picker is available.
         for key in self.rsp.desired.resources:
-            if ready(key):
+            if ready(key) and key not in failures:
                 self.rsp.desired.resources[key].ready = fnv1.READY_TRUE
+
+    def _update_failures(self, keys: set[str]) -> dict[str, str]:
+        """Each of keys whose Object's last update failed, with its key and the error.
+
+        Sorted, so the failure ModelReady names doesn't change between
+        reconciles.
+        """
+        failures = {}
+        for key in sorted(keys):
+            synced = resource.get_condition(self.req.observed.resources.get(key), "Synced")
+            if synced.status == "False" and (synced.message or "").startswith(_UPDATE_FAILED):
+                failures[key] = f"{key}: {synced.message}"
+        return failures
 
     def _workload_accepted(self, key: str) -> bool:
         """Whether a workload Object has been created on the remote cluster.

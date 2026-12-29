@@ -3007,6 +3007,358 @@ COMPOSE_CASES = [
         ),
     ),
     Case(
+        name="UpdateRejected",
+        reason=(
+            "The API server rejected the engine Deployment's update, so its copies still serve but run the old spec: ModelServing is True and ModelReady is False, with the error."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
+                resources={
+                    "workload-native-main": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {"forProvider": {"manifest": {"kind": "Deployment"}}},
+                                "status": {
+                                    "atProvider": {"manifest": {"kind": "Deployment", "status": {"readyReplicas": 2}}},
+                                    "conditions": [
+                                        {
+                                            "type": "Ready",
+                                            "status": "True",
+                                            "reason": "Available",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                        {
+                                            "type": "Synced",
+                                            "status": "False",
+                                            "reason": "ReconcileError",
+                                            "message": 'update failed: cannot apply object: Deployment.apps "test-replica-main-6b608" is invalid: spec.selector: field is immutable',
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        )
+                    ),
+                    "model-route": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
+                    "inference-pool": _observed_object(ready=True),
+                    "epp": _observed_object(ready=True),
+                    "epp-config": _observed_object(ready=True),
+                    "epp-role": _observed_object(ready=True),
+                    "epp-rolebinding": _observed_object(ready=True),
+                    "epp-serviceaccount": _observed_object(ready=True),
+                    "epp-service": _observed_object(ready=True),
+                    "epp-disruption-budget": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-main": _deployment(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        copies=2,
+                        name="test-replica-main-6b608",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-main-6b608",
+                        },
+                        init_containers=None,
+                    ),
+                    "model-route": _route(ready=fnv1.READY_TRUE),
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
+                    ),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "epp": _epp(
+                        ready=fnv1.READY_TRUE,
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
+                    ),
+                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="UpdateFailed",
+                    message='2 of 2 engine copies ready; workload-native-main: update failed: cannot apply object: Deployment.apps "test-replica-main-6b608" is invalid: spec.selector: field is immutable',
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="TwoUpdatesRejected",
+        reason=(
+            "With two rejected updates and a copy down, ModelReady names the first by key, counts the other, and gives the failure rather than Degraded as its reason."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
+                resources={
+                    "workload-native-main": _observed_deployment(ready=False, ready_replicas=1),
+                    "model-route": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "status": {
+                                    "conditions": [
+                                        {
+                                            "type": "Ready",
+                                            "status": "True",
+                                            "reason": "Available",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                        {
+                                            "type": "Synced",
+                                            "status": "False",
+                                            "reason": "ReconcileError",
+                                            "message": "update failed: cannot apply object: admission webhook denied the request",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        )
+                    ),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
+                    "inference-pool": _observed_object(ready=True),
+                    "epp": _observed_object(ready=True),
+                    "epp-config": _observed_object(ready=True),
+                    "epp-role": _observed_object(ready=True),
+                    "epp-rolebinding": _observed_object(ready=True),
+                    "epp-serviceaccount": _observed_object(ready=True),
+                    "epp-service": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "status": {
+                                    "conditions": [
+                                        {
+                                            "type": "Ready",
+                                            "status": "True",
+                                            "reason": "Available",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                        {
+                                            "type": "Synced",
+                                            "status": "False",
+                                            "reason": "ReconcileError",
+                                            "message": 'update failed: cannot apply object: Service "test-replica-epp" is invalid: spec.clusterIP: field is immutable',
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        )
+                    ),
+                    "epp-disruption-budget": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-main": _deployment(
+                        ready=fnv1.READY_UNSPECIFIED,
+                        copies=2,
+                        name="test-replica-main-6b608",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-main-6b608",
+                        },
+                        init_containers=None,
+                    ),
+                    "model-route": _route(ready=fnv1.READY_UNSPECIFIED),
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
+                    ),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "epp": _epp(
+                        ready=fnv1.READY_TRUE,
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
+                    ),
+                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "epp-service": _epp_service(ready=fnv1.READY_UNSPECIFIED),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_FALSE,
+                    reason="UpdateFailed",
+                    message='1 of 2 engine copies ready; epp-service: update failed: cannot apply object: Service "test-replica-epp" is invalid: spec.clusterIP: field is immutable (and 1 more)',
+                ),
+            ],
+        ),
+    ),
+    Case(
+        name="ClusterUnreachable",
+        reason=(
+            "An Object that can't be observed hasn't had an update rejected, so a brief loss of the cluster's API server leaves the replica ready."
+        ),
+        req=fnv1.RunFunctionRequest(
+            observed=fnv1.State(
+                composite=_model_replica(copies=2, device_request=_gpu_request()),
+                resources={
+                    "workload-native-main": fnv1.Resource(
+                        resource=resource.dict_to_struct(
+                            {
+                                "apiVersion": "kubernetes.m.crossplane.io/v1alpha1",
+                                "kind": "Object",
+                                "spec": {"forProvider": {"manifest": {"kind": "Deployment"}}},
+                                "status": {
+                                    "atProvider": {"manifest": {"kind": "Deployment", "status": {"readyReplicas": 2}}},
+                                    "conditions": [
+                                        {
+                                            "type": "Ready",
+                                            "status": "True",
+                                            "reason": "Available",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                        {
+                                            "type": "Synced",
+                                            "status": "False",
+                                            "reason": "ReconcileError",
+                                            "message": "observe failed: cannot get object: context deadline exceeded",
+                                            "lastTransitionTime": "2025-01-01T00:00:00Z",
+                                        },
+                                    ],
+                                },
+                            }
+                        )
+                    ),
+                    "model-route": _observed_object(ready=True),
+                    "resource-claim-main-standalone-09b42": _observed_object(ready=True),
+                    "inference-pool": _observed_object(ready=True),
+                    "epp": _observed_object(ready=True),
+                    "epp-config": _observed_object(ready=True),
+                    "epp-role": _observed_object(ready=True),
+                    "epp-rolebinding": _observed_object(ready=True),
+                    "epp-serviceaccount": _observed_object(ready=True),
+                    "epp-service": _observed_object(ready=True),
+                    "epp-disruption-budget": _observed_object(ready=True),
+                },
+            ),
+            required_resources={
+                "cluster": fnv1.Resources(items=[_cluster(provider_config_ref="cluster-a-pc", observed=False)])
+            },
+        ),
+        want=fnv1.RunFunctionResponse(
+            meta=fnv1.ResponseMeta(ttl=durationpb.Duration(seconds=60)),
+            desired=fnv1.State(
+                resources={
+                    "workload-native-main": _deployment(
+                        ready=fnv1.READY_TRUE,
+                        copies=2,
+                        name="test-replica-main-6b608",
+                        claim_template_name="test-replica-main-standalone-devices-09b42-19c8b",
+                        labels={
+                            "modelplane.ai/deployment": "my-deployment",
+                            "modelplane.ai/engine": "main",
+                            "modelplane.ai/replica": "0",
+                            "modelplane.ai/role": "Standalone",
+                            "modelplane.ai/serving": "test-replica",
+                            "modelplane.ai/workload": "test-replica-main-6b608",
+                        },
+                        init_containers=None,
+                    ),
+                    "model-route": _route(ready=fnv1.READY_TRUE),
+                    "resource-claim-main-standalone-09b42": _claim_template(
+                        ready=fnv1.READY_TRUE, name="test-replica-main-standalone-devices-09b42-19c8b"
+                    ),
+                    "inference-pool": _inference_pool(ready=fnv1.READY_TRUE),
+                    "epp": _epp(
+                        ready=fnv1.READY_TRUE,
+                        config_checksum="844e155abb86f2cd60a84bd6a048c712b2bb2957c3fbb09c7fa1ea8edd0771be",
+                    ),
+                    "epp-config": _epp_config(ready=fnv1.READY_TRUE),
+                    "epp-role": _epp_role(ready=fnv1.READY_TRUE),
+                    "epp-rolebinding": _epp_role_binding(ready=fnv1.READY_TRUE),
+                    "epp-serviceaccount": _epp_service_account(ready=fnv1.READY_TRUE),
+                    "epp-service": _epp_service(ready=fnv1.READY_TRUE),
+                    "epp-disruption-budget": _epp_disruption_budget(ready=fnv1.READY_TRUE),
+                },
+            ),
+            context=structpb.Struct(),
+            requirements=fnv1.Requirements(
+                resources={
+                    "cluster": fnv1.ResourceSelector(
+                        api_version="modelplane.ai/v1alpha1",
+                        kind="InferenceCluster",
+                        match_name="cluster-a",
+                    ),
+                },
+            ),
+            conditions=[
+                fnv1.Condition(type="ModelAccepted", status=fnv1.STATUS_CONDITION_TRUE, reason="Accepted"),
+                fnv1.Condition(type="ModelServing", status=fnv1.STATUS_CONDITION_TRUE, reason="Serving"),
+                fnv1.Condition(
+                    type="ModelReady",
+                    status=fnv1.STATUS_CONDITION_TRUE,
+                    reason="AllCopiesReady",
+                    message="2 of 2 engine copies ready",
+                ),
+            ],
+        ),
+    ),
+    Case(
         name="ClaimChangedAllReady",
         reason=(
             "With every copy ready and the changed claim template not yet observed, the replica serves but isn't "
