@@ -5397,7 +5397,20 @@ COMPOSE_CASES = [
                         exporters={
                             "otlphttp/vendor": {"endpoint": "https://otel.vendor.example"},
                             "prometheus_remote_write/prom": {
-                                "resource_to_telemetry_conversion": {"enabled": True},
+                                "resource_constant_labels": {
+                                    "included": [
+                                        "cluster",
+                                        "namespace",
+                                        "deployment",
+                                        "replica",
+                                        "engine",
+                                        "role",
+                                        "phase",
+                                        "node",
+                                        "service.name",
+                                        "service.instance.id",
+                                    ]
+                                },
                                 "endpoint": "https://p.example/w",
                             },
                         },
@@ -5406,7 +5419,7 @@ COMPOSE_CASES = [
                         service_extensions=None,
                     ),
                     "collector": _collector(
-                        config_hash="9630c4b085dadee6",
+                        config_hash="15d6fc88c8bfca67",
                         volumes=[{"name": "config", "configMap": {"name": "modelplane-collector"}}],
                         volume_mounts=[{"name": "config", "mountPath": "/conf"}],
                         env_from=None,
