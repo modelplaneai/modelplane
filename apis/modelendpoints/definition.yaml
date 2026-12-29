@@ -56,8 +56,11 @@ spec:
                 # an origin the rule above already rejected rather than indexing
                 # past the end of the split and reporting a CEL runtime error.
                 # It also catches a trailing slash, which would otherwise join
-                # with api.prefix to make a double slash.
-                - rule: "!self.contains('://') || self.split('://')[1].split('/').size() == 1"
+                # with api.prefix to make a double slash, and a second ://,
+                # which the rules here don't see because split('://')[1] stops
+                # at it. The function would then read what follows as a port
+                # and fail, taking the whole route down.
+                - rule: "!self.contains('://') || (self.split('://').size() == 2 && self.split('://')[1].split('/').size() == 1)"
                   message: spec.origin must be scheme and host only; put the API's path in spec.api.prefix.
                 # A scheme with no host, like https://, otherwise slips through:
                 # the rules above are satisfied by the scheme alone.
