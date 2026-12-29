@@ -9,7 +9,8 @@ metadata:
 spec:
   replicas: 1
   # clusterSelector filters which InferenceClusters this deployment can land on.
-  # This pins the replica to the us-west cluster you added in "Scale the fleet".
+  # This pins the replica to the us-west cluster you added in
+  # "Scale the platform".
   template:
     spec:
       clusterSelector:
@@ -24,8 +25,9 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # A100 40GB (40960Mi) qualifies; L4 (23034Mi) does not.
-          # Threshold at 35Gi not 40Gi to avoid the boundary on A100's exact reported VRAM.
+              # A100 40GB (40960Mi) qualifies; L4 (23034Mi) does not. Threshold
+              # at 35Gi not 40Gi to avoid the boundary on A100's exact reported
+              # VRAM.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("35Gi")) >= 0
           template:

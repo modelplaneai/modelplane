@@ -79,7 +79,7 @@ functions that reconcile them:
 Wait for the configuration to become `Healthy`:
 
 ```bash
-kubectl wait configuration/modelplane --for=condition=Healthy --timeout=5m
+kubectl wait configuration/modelplane --for=condition=Healthy --timeout=10m
 ```
 
 ## Next step

@@ -16,8 +16,9 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # The L40S satisfies >= 20Gi. The selector matches against the capacity
-          # declared in the InferenceClass, not the pod's resource requests.
+              # The L40S satisfies >= 20Gi. The selector matches against the
+              # capacity declared in the InferenceClass, not the pod's resource
+              # requests.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("20Gi")) >= 0
           template:

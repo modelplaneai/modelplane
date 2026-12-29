@@ -46,11 +46,12 @@ spec:
             - name: gpu
               count: 1
               selectors:
-          # Qwen3-8B fits comfortably on an L4; 20Gi selects one without
-          # over-constraining. A larger model would ask for more memory or a
-          # specific architecture here. This CEL is real DRA CEL: the scheduler
-          # matches it against the pool's declared device, and DRA matches it
-          # again against the GPU's ResourceSlice when it binds the claim.
+              # Qwen3-8B fits comfortably on an L4; 20Gi selects one without
+              # over-constraining. A larger model would ask for more memory or a
+              # specific architecture here. This CEL is real DRA CEL: the
+              # scheduler matches it against the pool's declared device, and DRA
+              # matches it again against the GPU's ResourceSlice when it binds
+              # the claim.
               - cel: |
                   device.capacity["gpu.nvidia.com"].memory.compareTo(quantity("20Gi")) >= 0
           template:
