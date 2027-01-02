@@ -26,7 +26,7 @@ permissions:
 
 env:
   LOG_LEVEL: "info"
-  RENOVATE_VERSION: "45.57.3"
+  RENOVATE_VERSION: "45.61.2"
 
 jobs:
   renovate:
